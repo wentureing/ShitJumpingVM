@@ -454,7 +454,6 @@ class NativeHookBridge @Inject constructor() {
             com.nextvm.core.common.DebugFlags.isOn("loadMonitor", true)
         nativeSetLoadMonitor(enabled)
         Timber.tag(TAG).i("load monitor enabled=%s", enabled)
-        Timber.tag(TAG).i("load monitor: %s", enableLoadMonitor)
     }
 
     /** 加载监视开关（libart/libdl 各 1 个符号）。false = 回到 2026-11-29 之前的行为。 */
