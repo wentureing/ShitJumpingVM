@@ -239,7 +239,7 @@ int main(int argc, char** argv) {
         }
     }
     // ---- should_process_lib：修的是"库级 skip 短路使加载监视永不生效"（本轮 4 个 bug 之一）----
-    using LF = nextvm::libfilter;
+    namespace LF = nextvm::libfilter;
     struct ProcessCase {
         const char* name;
         const char* lib;
