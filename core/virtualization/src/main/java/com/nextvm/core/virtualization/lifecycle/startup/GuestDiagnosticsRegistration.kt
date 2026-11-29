@@ -185,6 +185,26 @@ object GuestDiagnosticsRegistration {
                             )
                             markIdx++
                         }
+                        // Java 层 I/O 观测（debug.nextvm.javaIo=1 时才有内容）：
+                        // 每 5s 把 ring buffer 落盘一次，否则"用户操作触发的 open"看不到。
+                        if (elapsed % 5_000L < interval) {
+                            runCatching {
+                                val jstats = com.nextvm.core.hook.JavaIoHooks.stats()
+                                val jrecent = com.nextvm.core.hook.JavaIoHooks.recent()
+                                if (jstats != null) {
+                                    com.nextvm.core.common.DebugTrace.event(
+                                        "javaIo",
+                                        "poll at ${elapsed}ms: $jstats"
+                                    )
+                                }
+                                if (!jrecent.isNullOrBlank()) {
+                                    com.nextvm.core.common.DebugTrace.detail(
+                                        "javaIo",
+                                        "poll recent at ${elapsed}ms: $jrecent"
+                                    )
+                                }
+                            }
+                        }
                     } catch (t: Throwable) {
                         // 空 catch 会让"没有 +5s 日志"无法归因；落盘后继续。
                         com.nextvm.core.common.DebugTrace.event(
