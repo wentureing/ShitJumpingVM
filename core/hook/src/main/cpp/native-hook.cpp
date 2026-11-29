@@ -694,21 +694,32 @@ static bool ns_libc_trace_enabled() {
 }
 
 static void ns_trace_libc_call(const char* fn, int dirfd, const char* path, int flags,
-                               int ret, int err, void* caller_ret) {
+                               int ret, int err, void* caller_ret,
+                               const char* actual = nullptr) {
     if (!ns_libc_trace_enabled() || path == nullptr) return;
     char who[128] = "?";
     if (caller_ret != nullptr) diag_caller(caller_ret, who, sizeof(who));
     const bool byJavacore = strstr(who, "libjavacore") != nullptr;
-    const bool interesting = byJavacore || strstr(path, "font") != nullptr ||
+    // 过滤：guest 数据路径也必须记录（否则无法判断"某次 open 到底有没有被翻译"）。
+    const bool interesting = byJavacore || strstr(who, "libprobe") != nullptr ||
+                             strstr(path, "font") != nullptr ||
                              strstr(path, "/system/") != nullptr ||
                              strstr(path, "/apex/") != nullptr ||
-        strstr(path, "vsandbox") != nullptr || strstr(path, "external_data") != nullptr ||
-        strstr(path, "external_files") != nullptr;
+                             strstr(path, "vsandbox") != nullptr ||
+                             strstr(path, "external_data") != nullptr ||
+                             strstr(path, "external_files") != nullptr ||
+                             strstr(path, "/data/data/") != nullptr ||
+                             strstr(path, "/data/user/") != nullptr;
     if (!interesting) return;
-    char line[768];
+    // translated=1 表示路径被改写；actual 给出改写后的目标（诊断"翻译后是否可达"）。
+    const bool translated = actual != nullptr && strcmp(actual, path) != 0;
+    char line[1024];
     int n = snprintf(line, sizeof(line),
-                     "%s dirfd=%d pid=%d tid=%d ret=%d err=%d flags=0x%x who=%s path=%s\n",
-                     fn, dirfd, getpid(), gettid(), ret, err, flags, who, path);
+                     "%s dirfd=%d pid=%d tid=%d ret=%d err=%d flags=0x%x who=%s translated=%d "
+                     "path=%s actual=%s rules=%zu\n",
+                     fn, dirfd, getpid(), gettid(), ret, err, flags, who,
+                     translated ? 1 : 0, path, translated ? actual : "-",
+                     g_path_redirects.size());
     if (n <= 0) return;
     int f = static_cast<int>(syscall(SYS_openat, AT_FDCWD,
             "/data/user/0/com.nextvm.app/files/libc-trace.log",
@@ -782,13 +793,13 @@ static int hooked_open(const char* path, int flags, ...) {
         int r = real_open(actual_path, flags, mode);
         wv_read_trace("open", path, r, r < 0 ? errno : 0, __builtin_return_address(0));
         ns_trace_libc_call("open", -1, path, flags, r, r < 0 ? errno : 0,
-                            __builtin_return_address(0));
+                            __builtin_return_address(0), actual_path);
         return r;
     }
     int r = real_open(actual_path, flags);
     wv_read_trace("open", path, r, r < 0 ? errno : 0, __builtin_return_address(0));
     ns_trace_libc_call("open", -1, path, flags, r, r < 0 ? errno : 0,
-                        __builtin_return_address(0));
+                        __builtin_return_address(0), actual_path);
     return r;
 }
 
@@ -826,13 +837,13 @@ static int hooked_openat(int dirfd, const char* path, int flags, ...) {
         int r = real_openat(dirfd, actual_path, flags, mode);
         wv_read_trace("openat", path, r, r < 0 ? errno : 0, __builtin_return_address(0));
         ns_trace_libc_call("openat", dirfd, path, flags, r, r < 0 ? errno : 0,
-                            __builtin_return_address(0));
+                            __builtin_return_address(0), actual_path);
         return r;
     }
     int r = real_openat(dirfd, actual_path, flags);
     wv_read_trace("openat", path, r, r < 0 ? errno : 0, __builtin_return_address(0));
     ns_trace_libc_call("openat", dirfd, path, flags, r, r < 0 ? errno : 0,
-                        __builtin_return_address(0));
+                        __builtin_return_address(0), actual_path);
     return r;
 }
 
@@ -850,7 +861,7 @@ static int hooked_access(const char* path, int mode) {
 
     const int r = real_access(actual_path, mode);
     ns_trace_libc_call("access", -1, path, mode, r, r < 0 ? errno : 0,
-                        __builtin_return_address(0));
+                        __builtin_return_address(0), actual_path);
     return r;
 }
 
@@ -868,7 +879,7 @@ static int hooked_stat(const char* path, struct stat* buf) {
 
     const int r = real_stat(actual_path, buf);
     ns_trace_libc_call("stat", -1, path, 0, r, r < 0 ? errno : 0,
-                        __builtin_return_address(0));
+                        __builtin_return_address(0), actual_path);
     return r;
 }
 
@@ -886,7 +897,7 @@ static int hooked_lstat(const char* path, struct stat* buf) {
 
     const int r = real_lstat(actual_path, buf);
     ns_trace_libc_call("lstat", -1, path, 0, r, r < 0 ? errno : 0,
-                        __builtin_return_address(0));
+                        __builtin_return_address(0), actual_path);
     return r;
 }
 
@@ -2605,7 +2616,7 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeGetHookStats(
              "skipped_self=%d skipped_system=%d "
              "skipped_self_host=%d skipped_graphics=%d skipped_syslib=%d "
              "late_passes=%d late_libs=%d spoof=%d maps_lines=%d maps_hidden=%d "
-             "diag_no_xlat=%llu",
+             "rules=%zu diag_no_xlat=%llu",
              g_native_stats.libs_scanned.load(),
              g_native_stats.libs_patched.load(),
              g_native_stats.libs_applied.load(),
@@ -2620,6 +2631,7 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeGetHookStats(
              g_native_stats.spoof_calls.load(),
              g_native_stats.maps_lines.load(),
              g_native_stats.maps_hidden.load(),
+             g_path_redirects.size(),
              static_cast<unsigned long long>(g_diag_no_xlat.load()));
     return env->NewStringUTF(buf);
 }
