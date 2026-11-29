@@ -244,9 +244,13 @@ static orig_getaddrinfo_t real_getaddrinfo = nullptr;
 
 typedef void* (*orig_dlopen_t)(const char*, int);
 typedef void* (*orig_android_dlopen_ext_t)(const char*, int, const android_dlextinfo*);
+// libdl 的 __loader_* 比公开版多一个 caller_addr 参数（bionic libdl.cpp 的薄封装签名）
+typedef void* (*orig_loader_android_dlopen_ext_t)(
+    const char*, int, const android_dlextinfo*, const void*);
 
 static orig_dlopen_t real_dlopen = nullptr;
 static orig_android_dlopen_ext_t real_android_dlopen_ext = nullptr;
+static orig_loader_android_dlopen_ext_t real_loader_android_dlopen_ext = nullptr;
 
 // Defined in the GOT/PLT section below: re-runs the patch pass so that
 // libraries loaded after nativeInit (e.g. a packer shell's .so brought in
@@ -1249,6 +1253,41 @@ static void* hooked_android_dlopen_ext(const char* filename, int flags,
     return handle;
 }
 
+/**
+ * __loader_android_dlopen_ext 的 hook：libdl 内部转调的实际入口（比公开版多 caller_addr）。
+ * 只在加载监视放行它时才会被打上槽；语义与 hooked_android_dlopen_ext 相同：
+ * 真加载 → patch 新库 → 原样返回。
+ */
+static void* hooked_loader_android_dlopen_ext(
+    const char* filename, int flags, const android_dlextinfo* extinfo,
+    const void* caller_addr) {
+    if (real_loader_android_dlopen_ext == nullptr) {
+        real_loader_android_dlopen_ext =
+            (orig_loader_android_dlopen_ext_t)dlsym(
+                RTLD_DEFAULT, "__loader_android_dlopen_ext");
+        if (real_loader_android_dlopen_ext == nullptr) {
+            // 极端情况：符号不存在时保持原语义不可用（不吞调用）
+            return nullptr;
+        }
+    }
+    void* handle = real_loader_android_dlopen_ext(filename, flags, extinfo, caller_addr);
+    if (handle != nullptr) {
+        if (g_load_monitor.load(std::memory_order_relaxed)) {
+            char line[384];
+            char who[96] = "?";
+            diag_caller(caller_addr != nullptr ? const_cast<void*>(caller_addr)
+                                               : __builtin_return_address(0),
+                        who, sizeof(who));
+            snprintf(line, sizeof(line),
+                     "load monitor hit exit=__loader_android_dlopen_ext file=%s who=%s\n",
+                     filename != nullptr ? filename : "(null)", who);
+            ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
+        }
+        patch_newly_loaded_libraries();
+    }
+    return handle;
+}
+
 // ==================== Diagnostic hooks (log-only) ====================
 //
 // Identify which environment channel a packer shell actually uses
@@ -1837,6 +1876,8 @@ static HookEntry g_hook_entries[] = {
     {"fopen64",                 (void*)hooked_fopen,                (void**)&real_fopen},
     {"dlopen",                  (void*)hooked_dlopen,               (void**)&real_dlopen},
     {"android_dlopen_ext",      (void*)hooked_android_dlopen_ext,   (void**)&real_android_dlopen_ext},
+    {"__loader_android_dlopen_ext", (void*)hooked_loader_android_dlopen_ext,
+                                    (void**)&real_loader_android_dlopen_ext},
     {"dl_iterate_phdr",         (void*)hooked_dl_iterate_phdr,      (void**)&real_dl_iterate_phdr},
     {"ptrace",                  (void*)hooked_ptrace,               (void**)&real_ptrace},
     {"syscall",                 (void*)hooked_syscall,              (void**)&real_syscall},
@@ -2420,10 +2461,15 @@ static int install_hooks_callback(struct dl_phdr_info* info, size_t /*size*/, vo
         return 0;
     }
 
-    // Skip libraries that commonly have RELRO-protected GOTs causing issues
-    if (strstr(name, "libart.so") != nullptr) {
-        g_native_stats.libs_skipped_system.fetch_add(1, std::memory_order_relaxed);
-        return 0;
+    // Skip libraries that commonly have RELRO-protected GOTs causing issues.
+    // 例外：加载监视名单内的库必须继续（否则 M1 永远打不上 libart 的 android_dlopen_ext）。
+    {
+        const bool monitor_lib = g_load_monitor.load(std::memory_order_relaxed) &&
+                                 nextvm::libfilter::is_load_monitor_lib(name);
+        if (!monitor_lib && strstr(name, "libart.so") != nullptr) {
+            g_native_stats.libs_skipped_system.fetch_add(1, std::memory_order_relaxed);
+            return 0;
+        }
     }
     if (strstr(name, "libhwbinder") != nullptr) {
         g_native_stats.libs_skipped_system.fetch_add(1, std::memory_order_relaxed);
