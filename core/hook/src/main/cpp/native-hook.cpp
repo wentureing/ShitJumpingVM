@@ -111,8 +111,9 @@ static std::mutex g_mutex;
 // Path redirection: source prefix → target prefix
 static std::unordered_map<std::string, std::string> g_path_redirects;
 // 加载监视开关（由 Kotlin 的 LibAllowDefaults.LOAD_MONITOR 经 JNI 下发）。
-// 关闭时 libart/libdl 的加载入口符号不会被 patch，行为回到 2026-11-29 之前。
-static std::atomic<bool> g_load_monitor{true};
+// **初始 false**：首趟 nativeInit 早于 setupLibAllow，若初始为 true，
+// libart/libdl 的槽会在"配置尚未下发"时就被打上，之后关开关也撤不回来（A/B 失效）。
+static std::atomic<bool> g_load_monitor{false};
 
 // Property spoofing: property name → spoofed value
 static std::unordered_map<std::string, std::string> g_property_spoofs;
@@ -2839,8 +2840,17 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeSetLoadMonitor(
     JNIEnv* env, jobject thiz, jboolean enable)
 {
     (void)env; (void)thiz;
-    g_load_monitor.store(enable == JNI_TRUE, std::memory_order_relaxed);
-    LOGI("load monitor %s", enable == JNI_TRUE ? "enabled" : "disabled");
+    const bool on = enable == JNI_TRUE;
+    g_load_monitor.store(on, std::memory_order_relaxed);
+    LOGI("load monitor %s", on ? "enabled" : "disabled");
+    if (on) {
+        // 首趟 nativeInit 早于本开关下发（初始 false），这里补一次全量扫描，
+        // 否则 libart/libdl 的槽要等到 200ms 轮询才打上。
+        patch_newly_loaded_libraries();
+        char line[160];
+        snprintf(line, sizeof(line), "load monitor enabled: pass done\n");
+        ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
+    }
 }
 
 /* 最近 N 条「命中翻译 / 失败」的记录，每行：op err=<n> from -> to */
