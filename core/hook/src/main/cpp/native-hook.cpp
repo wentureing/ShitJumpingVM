@@ -2045,16 +2045,11 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
         if (verdict.decision == nextvm::libfilter::Decision::kSkip) {
             // 加载监视的库必须继续走到符号循环（否则监视永远不生效）：
             // 图形栈/容器自身仍一律跳过（历史事故：patch 图形栈导致 SIGABRT）。
-            const bool monitor_lib = g_load_monitor.load(std::memory_order_relaxed) &&
-                                     nextvm::libfilter::is_load_monitor_lib(lib_name);
-            if (monitor_lib &&
-                verdict.reason != nextvm::libfilter::Reason::kGraphicsStack &&
-                verdict.reason != nextvm::libfilter::Reason::kContainerSelf) {
-                // 继续：循环内只放行名单内的那 1 个符号
-            } else {
-                // 诊断构建（NS_HOOK_OPEN_DIAG=1）：系统库也 patch，但只 patch 允许的符号
-                if (!ns_open_diag_enabled() && !ns_lib_allow_hit(lib_name)) return false;
-                if (verdict.reason != nextvm::libfilter::Reason::kSystemLib) return false;
+            if (!nextvm::libfilter::should_process_lib(
+                    lib_name, verdict.decision, verdict.reason,
+                    g_load_monitor.load(std::memory_order_relaxed),
+                    ns_open_diag_enabled(), ns_lib_allow_hit(lib_name))) {
+                return false;
             }
         }
     }
@@ -2127,14 +2122,14 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
             // RELATIVE/ABS64/COPY 等类型的 r_offset 未必是函数指针，误 patch 会让
             // 后续调用跳到错误地址（实测 SIGSEGV，崩在 probe-runner 线程）。
             // .rela.plt 全是 JUMP_SLOT，保持原行为不加类型判断。
-            if (tbl == 1) {
 #if defined(__aarch64__)
-                const unsigned rtype =
-                    static_cast<unsigned>(entry.r_info & 0xffffffffULL);
-                if (rtype != 1025) continue;
+            const bool is_aarch64 = true;
 #else
-                continue;
+            const bool is_aarch64 = false;
 #endif
+            if (!nextvm::libfilter::should_patch_reloc(
+                    tbl, static_cast<unsigned>(entry.r_info & 0xffffffffULL), is_aarch64)) {
+                continue;
             }
             size_t sym_idx = ELF_R_SYM(entry.r_info);
             if (sym_idx == 0) continue;
@@ -2477,9 +2472,8 @@ static int install_hooks_callback(struct dl_phdr_info* info, size_t /*size*/, vo
     // Skip libraries that commonly have RELRO-protected GOTs causing issues.
     // 例外：加载监视名单内的库必须继续（否则 M1 永远打不上 libart 的 android_dlopen_ext）。
     {
-        const bool monitor_lib = g_load_monitor.load(std::memory_order_relaxed) &&
-                                 nextvm::libfilter::is_load_monitor_lib(name);
-        if (!monitor_lib && strstr(name, "libart.so") != nullptr) {
+        if (nextvm::libfilter::is_hardcoded_skip_lib(
+                name, g_load_monitor.load(std::memory_order_relaxed))) {
             g_native_stats.libs_skipped_system.fetch_add(1, std::memory_order_relaxed);
             return 0;
         }

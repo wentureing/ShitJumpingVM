@@ -238,6 +238,120 @@ int main(int argc, char** argv) {
                       << " actual=" << got << "\n";
         }
     }
+    // ---- should_process_lib：修的是"库级 skip 短路使加载监视永不生效"（本轮 4 个 bug 之一）----
+    using LF = nextvm::libfilter;
+    struct ProcessCase {
+        const char* name;
+        const char* lib;
+        LF::Decision decision;
+        LF::Reason reason;
+        bool monitorEnabled;
+        bool diagEnabled;
+        bool libAllowHit;
+        bool expect;
+    };
+    const std::vector<ProcessCase> processCases = {
+        // 本来就该 patch 的库：一律继续
+        {"P1_app_lib", "/data/app/x/libfoo.so", LF::Decision::kPatch, LF::Reason::kAppLib,
+         false, false, false, true},
+        // 系统库 + 无任何例外：跳过（历史行为）
+        {"P2_syslib_plain", "/system/lib64/libutils.so", LF::Decision::kSkip,
+         LF::Reason::kSystemLib, false, false, false, false},
+        // ★监视库命中：必须继续（否则 M1/M2 永远打不上）
+        {"P3_monitor_libart", "/apex/com.android.art/lib64/libart.so", LF::Decision::kSkip,
+         LF::Reason::kSystemLib, true, false, false, true},
+        {"P4_monitor_libdl", "/apex/com.android.runtime/lib64/bionic/libdl.so",
+         LF::Decision::kSkip, LF::Reason::kSystemLib, true, false, false, true},
+        // 监视开关关掉：回到历史行为
+        {"P5_monitor_disabled", "/apex/com.android.art/lib64/libart.so",
+         LF::Decision::kSkip, LF::Reason::kSystemLib, false, false, false, false},
+        // ★图形栈即使命中监视也必须跳过（历史事故：patch 图形栈 SIGABRT）
+        {"P6_graphics_never", "/system/lib64/libhwui.so", LF::Decision::kSkip,
+         LF::Reason::kGraphicsStack, true, true, true, false},
+        // 容器自身同理
+        {"P7_self_never", "/data/app/~~x==/com.nextvm.app-1/lib/arm64/libnextvm-native.so",
+         LF::Decision::kSkip, LF::Reason::kContainerSelf, true, true, true, false},
+        // 诊断全量 / G3 白名单：系统库也 patch
+        {"P8_diag_syslib", "/system/lib64/libfoo.so", LF::Decision::kSkip,
+         LF::Reason::kSystemLib, false, true, false, true},
+        {"P9_liballow_syslib", "/system/lib64/libfoo.so", LF::Decision::kSkip,
+         LF::Reason::kSystemLib, false, false, true, true},
+    };
+    for (const auto& c : processCases) {
+        ++total;
+        const bool got = LF::should_process_lib(c.lib, c.decision, c.reason,
+                                                c.monitorEnabled, c.diagEnabled,
+                                                c.libAllowHit);
+        if (got == c.expect) {
+            std::cout << "[ok] should_process_lib " << c.name << "\n";
+        } else {
+            ++failed;
+            std::cerr << "[FAIL] should_process_lib " << c.name
+                      << " expected=" << c.expect << " actual=" << got << "\n";
+        }
+    }
+
+    // ---- is_hardcoded_skip_lib：修的是"install_hooks_callback 硬编码跳过 libart"----
+    struct HardSkipCase {
+        const char* name;
+        const char* lib;
+        bool monitorEnabled;
+        bool expect;   // true = 应跳过
+    };
+    const std::vector<HardSkipCase> hardSkipCases = {
+        {"H1_libart_plain", "/apex/com.android.art/lib64/libart.so", false, true},
+        {"H2_libart_monitor_on", "/apex/com.android.art/lib64/libart.so", true, false},
+        {"H3_libdl_not_hardcoded", "/apex/com.android.runtime/lib64/bionic/libdl.so", false,
+         false},
+        {"H4_other_syslib", "/system/lib64/libutils.so", false, false},
+        {"H5_null", nullptr, true, false},
+    };
+    for (const auto& c : hardSkipCases) {
+        ++total;
+        const bool got = LF::is_hardcoded_skip_lib(c.lib, c.monitorEnabled);
+        if (got == c.expect) {
+            std::cout << "[ok] is_hardcoded_skip_lib " << c.name << "\n";
+        } else {
+            ++failed;
+            std::cerr << "[FAIL] is_hardcoded_skip_lib " << c.name
+                      << " expected=" << c.expect << " actual=" << got << "\n";
+        }
+    }
+
+    // ---- should_patch_reloc：修的是".rela.dyn 未过滤重定位类型导致 SIGSEGV"----
+    struct RelocCase {
+        const char* name;
+        int table;       // 0 = .rela.plt, 1 = .rela.dyn
+        unsigned type;
+        bool aarch64;
+        bool expect;     // true = 应处理
+    };
+    const std::vector<RelocCase> relocCases = {
+        // .rela.plt：保持历史行为（全是 JUMP_SLOT），不按类型筛
+        {"R1_plt_any_type", 0, 1026u, true, true},
+        {"R2_plt_zero_type", 0, 0u, true, true},
+        // .rela.dyn on arm64：只有 GLOB_DAT(1025) 处理
+        {"R3_dyn_glob_dat", 1, 1025u, true, true},
+        {"R4_dyn_jump_slot", 1, 1026u, true, false},
+        {"R5_dyn_relative", 1, 1027u, true, false},
+        {"R6_dyn_abs64", 1, 257u, true, false},
+        {"R7_dyn_copy", 1, 1024u, true, false},
+        {"R8_dyn_zero", 1, 0u, true, false},
+        // 非 arm64：不遍历 .rela.dyn
+        {"R9_dyn_non_arm64", 1, 1025u, false, false},
+    };
+    for (const auto& c : relocCases) {
+        ++total;
+        const bool got = LF::should_patch_reloc(c.table, c.type, c.aarch64);
+        if (got == c.expect) {
+            std::cout << "[ok] should_patch_reloc " << c.name << "\n";
+        } else {
+            ++failed;
+            std::cerr << "[FAIL] should_patch_reloc " << c.name
+                      << " expected=" << c.expect << " actual=" << got << "\n";
+        }
+    }
+
     std::cout << "lib_filter_test: " << (total - failed) << "/" << total << " passed\n";
     return failed == 0 ? 0 : 1;
 }

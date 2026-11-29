@@ -36,6 +36,31 @@ bool is_load_monitor_lib(const char* lib_name) {
     return false;
 }
 
+bool should_process_lib(const char* lib_name, Decision decision, Reason reason,
+                        bool monitor_enabled, bool diag_enabled, bool lib_allow_hit) {
+    if (decision == Decision::kPatch) return true;
+    // skip 分支：图形栈/容器自身即使命中监视也不碰（历史事故：patch 图形栈 SIGABRT）
+    if (reason == Reason::kGraphicsStack) return false;
+    if (reason == Reason::kContainerSelf) return false;
+    if (monitor_enabled && is_load_monitor_lib(lib_name)) return true;
+    // 诊断全量 / G3 白名单：系统库也 patch（只 patch 允许的符号）
+    return diag_enabled || lib_allow_hit;
+}
+
+bool is_hardcoded_skip_lib(const char* lib_name, bool monitor_enabled) {
+    if (lib_name == nullptr) return false;
+    if (!has(lib_name, "libart.so")) return false;
+    return !(monitor_enabled && is_load_monitor_lib(lib_name));
+}
+
+bool should_patch_reloc(int table_index, unsigned r_type, bool is_aarch64) {
+    // .rela.plt：全是 JUMP_SLOT，保持历史行为不做类型判断
+    if (table_index == 0) return true;
+    // .rela.dyn：只有 GLOB_DAT 是"全局函数指针"；其它类型改了会崩
+    if (!is_aarch64) return false;
+    return r_type == 1025u;
+}
+
 LoadMonitorVerdict classify_load_monitor(const char* lib_name, const char* sym_name) {
     if (lib_name == nullptr || sym_name == nullptr) return {false, nullptr};
     for (const LoadMonitorRule& r : kLoadMonitorRules) {
