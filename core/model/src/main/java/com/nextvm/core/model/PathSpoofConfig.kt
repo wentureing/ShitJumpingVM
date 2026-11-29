@@ -73,9 +73,10 @@ object PathSpoofConfig {
             loaded = true
             return
         }
+        // 声明在 try 外：catch 之后的"缺节补默认"还要用它
+        val seenSections = HashSet<String>()
         try {
             var section = ""
-            val seenSections = HashSet<String>()
             for (raw in f.readLines()) {
                 val line = raw.substringBefore('#').trim()
                 if (line.isEmpty()) continue
