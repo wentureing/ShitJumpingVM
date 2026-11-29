@@ -448,9 +448,12 @@ class NativeHookBridge @Inject constructor() {
             libAllow.joinToString(","),
             symAllow.joinToString(","),
         )
-        // 加载监视只有开关语义（规则表在 native 内置，不在运行时下发）
-        val enableLoadMonitor = loadMonitor.isNotEmpty()
-        nativeSetLoadMonitor(enableLoadMonitor)
+        // 规则表在 native 内置，这里只下发开关。
+        // debug.nextvm.loadMonitor=0 可在不重编译的前提下关掉（A/B 定位用）。
+        val enabled = loadMonitor.isNotEmpty() &&
+            com.nextvm.core.common.DebugFlags.isOn("loadMonitor", true)
+        nativeSetLoadMonitor(enabled)
+        Timber.tag(TAG).i("load monitor enabled=%s", enabled)
         Timber.tag(TAG).i("load monitor: %s", enableLoadMonitor)
     }
 
