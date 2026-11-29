@@ -24,6 +24,7 @@ object PathSpoofConfig {
     private const val SECTION_SPOOF = "欺骗名单"
     private const val SECTION_KINDS = "各族开关"
     private const val SECTION_CONTENT_ROOT = "内容目录外部化名单"
+    private const val SECTION_DIAG_ROOTS = "诊断路径"
 
     /** 豁免的包名（不做任何路径形态欺骗） */
     private val exemptPkgs = ConcurrentHashMap.newKeySet<String>()
@@ -43,6 +44,14 @@ object PathSpoofConfig {
      */
     private val contentRootPkgs = ConcurrentHashMap.newKeySet<String>()
 
+    /**
+     * 诊断路径前缀（**永不翻译**）。命中这些前缀的路径不参与任何路径重定向。
+     *
+     * 硬约束：不得包含 guest 数据形状（`/data/user/0/<guest>/` 等），否则隔离失效。
+     * 说明见 docs/输出/变更/20261128-分层开关与日志配置计划.md §4.1
+     */
+    private val diagRoots = java.util.concurrent.CopyOnWriteArrayList<String>()
+
     @Volatile
     private var storeFile: File? = null
 
@@ -58,6 +67,7 @@ object PathSpoofConfig {
         spoofPkgs.clear()
         kindOff.clear()
         contentRootPkgs.clear()
+        diagRoots.clear()
         if (!f.exists()) {
             writeTemplate(f)
             loaded = true
@@ -76,6 +86,7 @@ object PathSpoofConfig {
                     SECTION_EXEMPT -> exemptPkgs.add(line)
                     SECTION_SPOOF -> spoofPkgs.add(line)
                     SECTION_CONTENT_ROOT -> contentRootPkgs.add(line)
+                SECTION_DIAG_ROOTS -> if (line.endsWith("/") && !line.contains(".nextvm.app/virtual/data/") ) diagRoots.add(line)
                 SECTION_KINDS -> {
                         val eq = line.indexOf('=')
                         if (eq > 0) {
@@ -111,6 +122,39 @@ object PathSpoofConfig {
 
     fun setSpoofListed(packageName: String, listed: Boolean): Boolean {
         val changed = if (listed) spoofPkgs.add(packageName) else spoofPkgs.remove(packageName)
+        if (changed) persist()
+        return changed
+    }
+
+    /** 诊断路径前缀（永不翻译）。默认只有容器自身的 files 目录。 */
+    fun diagRootList(): List<String> = diagRoots.toList()
+
+    /** 诊断前缀的 CSV 形态（供 JNI 下发）。 */
+    fun diagRootsCsv(): String = diagRoots.joinToString(",")
+
+    /**
+     * 校验前缀是否合法：必须以 '/' 结尾，且不能是 guest 数据形状。
+     * @return null 表示合法，否则返回拒绝原因。
+     */
+    fun rejectDiagRoot(root: String): String? = when {
+        !root.endsWith("/") -> "必须以 '/' 结尾"
+        !root.startsWith("/") -> "必须是绝对路径"
+        root.contains("/Android/data/") -> "不得包含 Android/data/（guest 数据区）"
+        root.contains("/virtual/data/") -> "不得包含 virtual/data/（guest 实例沙箱）"
+        else -> null
+    }
+
+    fun addDiagRoot(root: String): Boolean {
+        if (rejectDiagRoot(root) != null) return false
+        if (diagRoots.contains(root)) return false
+        if (diagRoots.size >= MAX_DIAG_ROOTS) return false
+        diagRoots.add(root)
+        persist()
+        return true
+    }
+
+    fun removeDiagRoot(root: String): Boolean {
+        val changed = diagRoots.remove(root)
         if (changed) persist()
         return changed
     }
@@ -165,6 +209,11 @@ object PathSpoofConfig {
         appendLine("# 只影响 files/cache/external_*；databases/code_cache 仍在内部。每行一个包名")
         contentRootPkgs.sorted().forEach { appendLine(it) }
         appendLine()
+        appendLine("[${SECTION_DIAG_ROOTS}]")
+        appendLine("# 这些前缀的路径**永不翻译**（诊断日志专用，优先级高于任何规则）")
+        appendLine("# 必须以 / 结尾；不得包含 Android/data/ 或 virtual/data/（guest 数据区）。每行一个")
+        diagRoots.forEach { appendLine(it) }
+        appendLine()
         appendLine("[${SECTION_KINDS}]")
         appendLine("# 缺省 = on；off = 该族不产生合成路径（但规则仍注册，隔离不受影响）")
         appendLine("# 可选值：on / off")
@@ -180,6 +229,8 @@ object PathSpoofConfig {
         spoofPkgs.add(VirtualConstants.CM_PACKAGE)
         // B 态默认：via 的内容目录外部化（WebView 需要真实可读、不含宿主包名的路径）
         contentRootPkgs.add(DEFAULT_EXEMPT_PKG)
+        // 诊断路径默认值：容器自己的 files 目录（不含 guest 数据形状）
+        diagRoots.add("/data/user/0/${VirtualConstants.HOST_PACKAGE}/files/")
         storeFile = f
         try {
             f.parentFile?.mkdirs()
@@ -188,6 +239,9 @@ object PathSpoofConfig {
             // 生成失败也保留内存态
         }
     }
+
+    /** 诊断前缀上限（与 native 侧 kMaxRoots 一致）。 */
+    const val MAX_DIAG_ROOTS = 8
 
     /** 默认豁免包：via 依赖 WebView 加载本地 HTML，任何假路径都会让它读不到。 */
     const val DEFAULT_EXEMPT_PKG = "mark.via"

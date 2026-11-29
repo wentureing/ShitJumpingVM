@@ -412,6 +412,19 @@ class NativeHookBridge @Inject constructor() {
      * 语义：只有 [pkgAllow] 里的 guest 才会对 [libAllow] 命中的库 patch [symAllow] 里的符号；
      * 三个参数任一为空即"不启用/不限制"。native 收到后会重评已加载但被跳过的库。
      */
+    /**
+     * 下发"诊断路径前缀"（永不翻译）。bind 前调用；空串表示清空。
+     *
+     * 命中前缀的路径在 redirect_path() 里直接返回空 => 所有 hook 都不翻译。
+     * 说明见 docs/输出/变更/20261128-分层开关与日志配置计划.md §4.1
+     */
+    fun setupDiagRoots(csv: String = com.nextvm.core.model.PathSpoofConfig.diagRootsCsv()) {
+        nativeSetDiagRoots(csv)
+        Timber.tag(TAG).i("diagnostic roots set: %s", csv)
+    }
+
+    private external fun nativeSetDiagRoots(csv: String)
+
     fun setupLibAllow(
         pkgAllow: Collection<String> = LibAllowDefaults.PKG_ALLOW,
         libAllow: Collection<String> = LibAllowDefaults.LIB_ALLOW,

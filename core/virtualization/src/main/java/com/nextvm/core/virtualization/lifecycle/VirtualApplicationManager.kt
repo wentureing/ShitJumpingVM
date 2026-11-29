@@ -525,6 +525,8 @@ class VirtualApplicationManager @Inject constructor(
             )
             // G3：把库级白名单下发给 native（绑定 same-guest 作用域；默认值见 LibAllowDefaults）
             nativeHookBridge.setupLibAllow()
+            // 诊断路径前缀（永不翻译）：日志/诊断文件不受任何路径规则影响
+            nativeHookBridge.setupDiagRoots()
             // T-3：同时把期望落进 guest 的 files/，供探针 H2 读取比对（只写文件，不改行为）
             runCatching {
                 val expect = java.io.File(appDir, "files")

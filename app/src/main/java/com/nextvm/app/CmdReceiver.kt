@@ -309,6 +309,51 @@ class CmdReceiver : BroadcastReceiver() {
                 list.forEach { Log.i(TAG, "CONTENT_ROOT pkg=$it") }
             }
 
+            ACTION_DIAG_ROOT_ADD -> {
+                val path = intent.getStringExtra("path")
+                if (path.isNullOrBlank()) {
+                    Log.w(TAG, "DIAG_ROOT_ADD: missing --es path")
+                    return
+                }
+                val reject = com.nextvm.core.model.PathSpoofConfig.rejectDiagRoot(path)
+                if (reject != null) {
+                    Log.w(TAG, "DIAG_ROOT_ADD rejected: $path ($reject)")
+                    return
+                }
+                val changed = com.nextvm.core.model.PathSpoofConfig.addDiagRoot(path)
+                Log.i(
+                    TAG,
+                    "DIAG_ROOT_ADD $path changed=$changed " +
+                        "list=${com.nextvm.core.model.PathSpoofConfig.diagRootList()} " +
+                        "（重启 guest 后生效）"
+                )
+            }
+
+            ACTION_DIAG_ROOT_REMOVE -> {
+                val path = intent.getStringExtra("path")
+                if (path.isNullOrBlank()) {
+                    Log.w(TAG, "DIAG_ROOT_REMOVE: missing --es path")
+                    return
+                }
+                val changed = com.nextvm.core.model.PathSpoofConfig.removeDiagRoot(path)
+                Log.i(
+                    TAG,
+                    "DIAG_ROOT_REMOVE $path changed=$changed " +
+                        "list=${com.nextvm.core.model.PathSpoofConfig.diagRootList()} " +
+                        "（重启 guest 后生效）"
+                )
+            }
+
+            ACTION_DIAG_ROOT_LIST -> {
+                val list = com.nextvm.core.model.PathSpoofConfig.diagRootList()
+                Log.i(
+                    TAG,
+                    "DIAG_ROOT_LIST count=${list.size} " +
+                        "loaded=${com.nextvm.core.model.PathSpoofConfig.isLoaded()}"
+                )
+                list.forEach { Log.i(TAG, "DIAG_ROOT $it") }
+            }
+
             ACTION_SELF_CHECK -> {
                 val line = try {
                     // --es instance <instanceId>：额外给该 guest 写自检请求（guest 下次 resume 时跑）
@@ -371,7 +416,10 @@ class CmdReceiver : BroadcastReceiver() {
         // --- 路径欺骗豁免（2026-11-25）---
         // 豁免 = 不做任何路径形态欺骗（不产生合成路径），但仍隔离到沙箱
         // 注意：改完需重启容器/guest 才生效
-        const val ACTION_CONTENT_ROOT_ADD = "com.nextvm.cmd.CONTENT_ROOT_ADD"
+        const val ACTION_DIAG_ROOT_ADD = "com.nextvm.cmd.DIAG_ROOT_ADD"
+    const val ACTION_DIAG_ROOT_REMOVE = "com.nextvm.cmd.DIAG_ROOT_REMOVE"
+    const val ACTION_DIAG_ROOT_LIST = "com.nextvm.cmd.DIAG_ROOT_LIST"
+    const val ACTION_CONTENT_ROOT_ADD = "com.nextvm.cmd.CONTENT_ROOT_ADD"
     const val ACTION_CONTENT_ROOT_REMOVE = "com.nextvm.cmd.CONTENT_ROOT_REMOVE"
     const val ACTION_CONTENT_ROOT_LIST = "com.nextvm.cmd.CONTENT_ROOT_LIST"
     const val ACTION_SPOOF_EXEMPT_ADD = "com.nextvm.cmd.SPOOF_EXEMPT_ADD"

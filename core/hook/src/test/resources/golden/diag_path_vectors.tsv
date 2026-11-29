@@ -1,0 +1,31 @@
+# 诊断路径三态分类 golden 向量（host g++ 与真机共用同一份判据）
+# path	csvRoots	markerCsv	expectKind
+#
+# 期望值：none / count-only / no-translate
+# 背景：docs/输出/变更/20261128-分层开关与日志配置计划.md §4.1
+
+# --- D1-D4：诊断前缀命中 => 不翻译（最高优先）---
+/data/user/0/com.nextvm.app/files/debug-trace.log	/data/user/0/com.nextvm.app/files/	debug-trace.log	no-translate
+/data/user/0/com.nextvm.app/files/h3.txt	/data/user/0/com.nextvm.app/files/	-	no-translate
+/data/local/tmp/probe.apk	/data/user/0/com.nextvm.app/files/,/data/local/tmp/	-	no-translate
+/data/user/0/com.nextvm.app/filesX/y.log	/data/user/0/com.nextvm.app/files/	-	none
+
+# --- D5-D7：文件名 marker 命中 => 计数隔离但仍翻译 ---
+/data/user/0/com.nextvm.app/files/virtual/data/app_1/files/checks.log	-	debug-trace.log,checks.log	count-only
+/data/user/0/com.nextvm.app/files/virtual/data/app_1/files/webviewwatch-123.log	-	webviewwatch-	count-only
+/storage/emulated/0/whatever/breadcrumb-9.log	-	breadcrumb-	count-only
+
+# --- D8-D11：普通 guest 路径 => none（绝不能误豁免）---
+/storage/emulated/0/Android/data/mark.via/files/offline/a.mht	/data/user/0/com.nextvm.app/files/	debug-trace.log	none
+/data/user/0/mark.via/files/x.json	/data/user/0/com.nextvm.app/files/	-	none
+/data/data/mark.via/shared_prefs/a.xml	/data/user/0/com.nextvm.app/files/	-	none
+/storage/emulated/0/vsandbox/mark.via/external_data/files/offline/a.mht	/data/user/0/com.nextvm.app/files/	-	none
+
+# --- D12-D14：边界 ---
+	/data/user/0/com.nextvm.app/files/	-	none
+/storage/emulated/0/Download/a.pdf	-	-	none
+/storage/emulated/0/Download/a.pdf	/data/user/0/com.nextvm.app/files/	debug-trace.log	none
+
+# --- D15-D16：前缀优先于文件名（两者同时命中）---
+/data/user/0/com.nextvm.app/files/debug-trace.log	/data/user/0/com.nextvm.app/files/	debug-trace.log,checks.log	no-translate
+/data/user/0/com.nextvm.app/files/libc-trace.log	/data/user/0/com.nextvm.app/files/	libc-trace.log	no-translate

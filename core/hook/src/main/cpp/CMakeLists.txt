@@ -15,6 +15,7 @@ add_library(nextvm-native SHARED
     core/path_pattern.cpp
     core/path_spoof.cpp
     core/lib_filter.cpp
+    core/diag_path.cpp
 )
 
 # Link against Android log + dynamic linker

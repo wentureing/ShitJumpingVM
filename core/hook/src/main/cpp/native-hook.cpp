@@ -28,6 +28,12 @@
 #include "core/path_rules.h"
 // 路径伪装纯逻辑（N1a 搬出）；本文件只保留绑定全局状态的薄转发
 #include "core/path_spoof.h"
+#include "core/diag_path.h"
+
+// 诊断 marker 合并数组容量（三张表之和的量级；超出会被截断，不影响正确性）
+constexpr int kDiagMarkerCapacity = 64;
+// 命中"诊断前缀豁免"的 open 次数（供 hook stats 观测）
+std::atomic<uint64_t> g_diag_no_xlat{0};
 // 库级 patch 作用域判定（N2-A 搬出）；本文件只保留日志文本与计数
 #include "core/lib_filter.h"
 // 诊断白名单（由 core/common/src/main/resources/diag_channels.tsv 生成，勿手改）
@@ -262,8 +268,49 @@ static bool is_path_hidden(const char* path) {
  * Check if a path needs redirection and return the redirected path.
  * Returns empty string if no redirection needed.
  */
+// 诊断路径前缀快照：整体换指针，读路径无锁。配置变更极低频，旧快照不释放可接受。
+namespace {
+struct DiagRootsStore {
+    char arena[nextvm::diag::kMaxRoots * nextvm::diag::kMaxRootLen];
+    nextvm::diag::Roots roots;
+};
+DiagRootsStore* g_diag_store = nullptr;                 // 仅写路径（bind 线程）使用
+std::atomic<const nextvm::diag::Roots*> g_diag_roots{nullptr};
+
+// 诊断文件名 marker（复用 diag_channels.inc 的三张表，合并成一个指针数组）
+const char* const* diag_markers(int* outCount) {
+    static const char* merged[kDiagMarkerCapacity] = {};
+    static int mergedCount = 0;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        int n = 0;
+        auto push = [&](const char* const* arr, size_t cnt) {
+            for (size_t i = 0; i < cnt && n < kDiagMarkerCapacity; ++i) merged[n++] = arr[i];
+        };
+        push(kDiagMarkersShared, sizeof(kDiagMarkersShared) / sizeof(kDiagMarkersShared[0]));
+        push(kDiagMarkersKotlinOnly, sizeof(kDiagMarkersKotlinOnly) / sizeof(kDiagMarkersKotlinOnly[0]));
+        push(kDiagMarkersCppOnly, sizeof(kDiagMarkersCppOnly) / sizeof(kDiagMarkersCppOnly[0]));
+        mergedCount = n;
+    });
+    if (outCount != nullptr) *outCount = mergedCount;
+    return merged;
+}
+
+nextvm::diag::DiagPathKind classify_diag_path(const char* path) {
+    int n = 0;
+    const char* const* markers = diag_markers(&n);
+    return nextvm::diag::classify(path, g_diag_roots.load(std::memory_order_relaxed), markers, n);
+}
+}  // namespace
+
 static std::string redirect_path(const char* path) {
     if (path == nullptr || path[0] == '\0') return "";
+    // 诊断路径豁免：命中前缀 => 永不翻译（返回空即"不翻译"，所有调用方自动受益）。
+    // 说明见 docs/输出/变更/20261128-分层开关与日志配置计划.md §4.1
+    if (classify_diag_path(path) == nextvm::diag::DiagPathKind::kNoTranslate) {
+        g_diag_no_xlat.fetch_add(1, std::memory_order_relaxed);
+        return "";
+    }
     // 规则匹配 + 等价族兜底都在 core/path_spoof.cpp（N1a 搬出）。
     return nextvm::spoof::redirect_path_with_alias(g_path_redirects, std::string(path));
 }
@@ -2583,6 +2630,31 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeSetLibAllow(
     LOGI("libAllow set: pkg='%s' libs='%s' syms='%s'", pkg.c_str(), libs.c_str(),
          syms.c_str());
     repatch_loaded_libs();
+}
+
+/**
+ * 下发"诊断路径前缀"（永不翻译）。
+ *
+ * 语义：命中这些前缀的路径，redirect_path() 直接返回空 => 所有 hook 都不翻译。
+ * 前缀必须以 '/' 结尾；超过 kMaxRoots 条的忽略。传空串表示清空。
+ * 说明见 docs/输出/变更/20261128-分层开关与日志配置计划.md §4.1
+ */
+extern "C" JNIEXPORT void JNICALL
+Java_com_nextvm_core_hook_NativeHookBridge_nativeSetDiagRoots(JNIEnv* env, jclass, jstring csv) {
+    if (csv == nullptr) return;
+    const char* raw = env->GetStringUTFChars(csv, nullptr);
+    if (raw == nullptr) return;
+
+    auto* store = new (std::nothrow) DiagRootsStore();
+    if (store != nullptr) {
+        const int n = nextvm::diag::parse_roots(raw, store->arena, sizeof(store->arena), &store->roots);
+        g_diag_store = store;
+        g_diag_roots.store(n > 0 ? &store->roots : nullptr, std::memory_order_release);
+        LOGI("diag roots set: count=%d csv=%s", n, raw);
+    } else {
+        LOGW("diag roots: OOM, ignored");
+    }
+    env->ReleaseStringUTFChars(csv, raw);
 }
 
 /* 最近 N 条「命中翻译 / 失败」的记录，每行：op err=<n> from -> to */
