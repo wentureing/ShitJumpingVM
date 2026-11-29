@@ -42,6 +42,12 @@ struct LoadMonitorVerdict {
 
 LoadMonitorVerdict classify_load_monitor(const char* lib_name, const char* sym_name);
 
+/**
+ * 该库是否在加载监视名单里（只匹配库名，不看符号）。
+ * 用于库级过滤：命中时必须**继续处理**该库（否则到不了符号循环，监视永不生效）。
+ */
+bool is_load_monitor_lib(const char* lib_name);
+
 /** 逗号分隔列表里是否有"某一项出现在 subject 中"（用于短库名 vs 长路径）。 */
 bool list_matches(const char* csv, const char* subject);
 

@@ -1983,15 +1983,25 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
                 break;
         }
         if (verdict.decision == nextvm::libfilter::Decision::kSkip) {
-            // 诊断构建（NS_HOOK_OPEN_DIAG=1）：系统库也 patch，但只 patch open/openat，
-            // 用来定位"谁在读 WebView 内容文件"。graphics/self 仍然跳过（避免崩溃）。
-            if (!ns_open_diag_enabled() && !ns_lib_allow_hit(lib_name)) return false;
-            if (verdict.reason != nextvm::libfilter::Reason::kSystemLib) return false;
+            // 加载监视的库必须继续走到符号循环（否则监视永远不生效）：
+            // 图形栈/容器自身仍一律跳过（历史事故：patch 图形栈导致 SIGABRT）。
+            const bool monitor_lib = g_load_monitor.load(std::memory_order_relaxed) &&
+                                     nextvm::libfilter::is_load_monitor_lib(lib_name);
+            if (monitor_lib &&
+                verdict.reason != nextvm::libfilter::Reason::kGraphicsStack &&
+                verdict.reason != nextvm::libfilter::Reason::kContainerSelf) {
+                // 继续：循环内只放行名单内的那 1 个符号
+            } else {
+                // 诊断构建（NS_HOOK_OPEN_DIAG=1）：系统库也 patch，但只 patch 允许的符号
+                if (!ns_open_diag_enabled() && !ns_lib_allow_hit(lib_name)) return false;
+                if (verdict.reason != nextvm::libfilter::Reason::kSystemLib) return false;
+            }
         }
     }
 
     if (symtab == nullptr || strtab == nullptr) return false;
-    if (rel_plt == nullptr && rela_plt == nullptr) return false;
+    // 只有 .rela.dyn 的库（无 PLT 表）也必须处理。
+    if (rel_plt == nullptr && rela_plt == nullptr && rela_dyn == nullptr) return false;
 
     // Normalize dynamic-segment pointers. On Android 17 many libraries keep
     // link-time virtual addresses (offsets relative to the load bias) in their

@@ -214,6 +214,30 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ---- is_load_monitor_lib：库级"必须继续处理"的判定（只匹配库名）----
+    struct MonitorLibCase {
+        const char* name;
+        const char* lib;
+        bool expect;
+    };
+    const std::vector<MonitorLibCase> monitorLibCases = {
+        {"L1_libart", "/apex/com.android.art/lib64/libart.so", true},
+        {"L2_libdl", "/apex/com.android.runtime/lib64/bionic/libdl.so", true},
+        {"L3_libhwui_graphics_rejected", "/system/lib64/libhwui.so", false},
+        {"L4_libutils", "/system/lib64/libutils.so", false},
+        {"L5_null", nullptr, false},
+    };
+    for (const auto& c : monitorLibCases) {
+        ++total;
+        const bool got = nextvm::libfilter::is_load_monitor_lib(c.lib);
+        if (got == c.expect) {
+            std::cout << "[ok] is_load_monitor_lib " << c.name << "\n";
+        } else {
+            ++failed;
+            std::cerr << "[FAIL] is_load_monitor_lib " << c.name << " expected=" << c.expect
+                      << " actual=" << got << "\n";
+        }
+    }
     std::cout << "lib_filter_test: " << (total - failed) << "/" << total << " passed\n";
     return failed == 0 ? 0 : 1;
 }

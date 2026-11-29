@@ -28,6 +28,14 @@ constexpr LoadMonitorRule kLoadMonitorRules[] = {
 
 }  // namespace
 
+bool is_load_monitor_lib(const char* lib_name) {
+    if (lib_name == nullptr) return false;
+    for (const LoadMonitorRule& r : kLoadMonitorRules) {
+        if (has(lib_name, r.lib_substr)) return true;
+    }
+    return false;
+}
+
 LoadMonitorVerdict classify_load_monitor(const char* lib_name, const char* sym_name) {
     if (lib_name == nullptr || sym_name == nullptr) return {false, nullptr};
     for (const LoadMonitorRule& r : kLoadMonitorRules) {
