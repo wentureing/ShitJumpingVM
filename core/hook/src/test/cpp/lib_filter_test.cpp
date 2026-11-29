@@ -167,6 +167,10 @@ int main(int argc, char** argv) {
     }
 
     // ---- 加载监视（LOAD_MONITOR）：只对两个系统库各放行 1 个符号 ----
+    // 规则是"库名子串 + 符号名精确"双约束：因此不会误命中其它库。
+    // M3/M4/M5/M6 固定"同库其它符号必须仍被拒绝"——防止规则被放宽成"整库放行"；
+    // M7 固定"其它库即便符号名相同也不放行"。实测 libhwui.so（图形栈）的 PLT 里有 dlopen，
+    // 若只按符号名放行就会把图形栈拉进来（历史事故：RenderThread SIGABRT）。
     struct MonitorCase {
         const char* name;
         const char* lib;   // nullptr 表示 <null>
