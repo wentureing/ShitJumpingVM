@@ -255,14 +255,20 @@ class NativeHookBridge @Inject constructor() {
         )
 
         // Phase 1: Java-level IO hooks
+        DebugTrace.event("initNativeHooks", "phase=javaIo start")
         val javaHooksInstalled = installJavaIoHooks()
+        DebugTrace.event("initNativeHooks", "phase=javaIo done installed=$javaHooksInstalled")
 
         // Phase 2: Try to load native library for PLT hooks (GOT patching)
         nativeHooksAvailable = tryLoadNativeLibrary()
+        DebugTrace.event(
+            "initNativeHooks", "phase=loadNative done available=$nativeHooksAvailable"
+        )
 
         if (nativeHooksAvailable) {
             try {
                 val nativeResult = nativeInit()
+                DebugTrace.event("initNativeHooks", "phase=nativeInit result=$nativeResult")
                 Timber.tag(TAG).i("Native PLT hooks initialized: $nativeResult")
 
                 // Set host data prefix + virtual data root for native-level redirections
@@ -277,6 +283,10 @@ class NativeHookBridge @Inject constructor() {
                     }
                 }
             } catch (e: Exception) {
+                DebugTrace.event(
+                    "initNativeHooks",
+                    "phase=nativeInit FAILED " + e.javaClass.simpleName + ": " + e.message
+                )
                 Timber.tag(TAG).e(e, "Native hook init failed")
                 nativeHooksAvailable = false
             }
@@ -291,9 +301,11 @@ class NativeHookBridge @Inject constructor() {
         // redirect native file opens.
         if (nativeHooksAvailable) {
             try {
-                store.snapshot().forEach { (from, to) ->
+                val rules = store.snapshot()
+                rules.forEach { (from, to) ->
                     nativeAddPathRedirection(from, to)
                 }
+                DebugTrace.event("initNativeHooks", "phase=rulesSync count=${rules.size}")
             } catch (e: Exception) {
                 Timber.tag(TAG).w("Failed to sync path redirections: ${e.message}")
             }

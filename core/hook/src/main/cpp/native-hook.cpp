@@ -1195,6 +1195,15 @@ static void* hooked_dlopen(const char* filename, int flags) {
              filename != nullptr ? filename : "(null)", handle);
     }
     if (handle != nullptr) {
+        if (g_load_monitor.load(std::memory_order_relaxed)) {
+            char line[384];
+            char who[96] = "?";
+            diag_caller(__builtin_return_address(0), who, sizeof(who));
+            snprintf(line, sizeof(line),
+                     "load monitor hit exit=dlopen file=%s who=%s\n",
+                     filename != nullptr ? filename : "(null)", who);
+            ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
+        }
         patch_newly_loaded_libraries();
     }
     return handle;
@@ -1225,6 +1234,16 @@ static void* hooked_android_dlopen_ext(const char* filename, int flags,
              filename != nullptr ? filename : "(null)", handle);
     }
     if (handle != nullptr) {
+        // 观测：这次加载是否经由我们 patch 的加载入口被接住（M1/M2 生效的直接证据）
+        if (g_load_monitor.load(std::memory_order_relaxed)) {
+            char line[384];
+            char who[96] = "?";
+            diag_caller(__builtin_return_address(0), who, sizeof(who));
+            snprintf(line, sizeof(line),
+                     "load monitor hit exit=android_dlopen_ext file=%s who=%s\n",
+                     filename != nullptr ? filename : "(null)", who);
+            ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
+        }
         patch_newly_loaded_libraries();
     }
     return handle;
@@ -2082,6 +2101,13 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
             const bool load_monitor =
                 g_load_monitor.load(std::memory_order_relaxed) &&
                 nextvm::libfilter::classify_load_monitor(lib_name, sym_name).allowed;
+            if (load_monitor) {
+                char mline[320];
+                snprintf(mline, sizeof(mline),
+                         "load monitor allow lib=%s sym=%s\n",
+                         lib_name != nullptr ? lib_name : "(null)", sym_name);
+                ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", mline);
+            }
 
             // 受限模式（诊断全量 / G3 白名单）：只 patch 允许的符号
             if (!load_monitor &&

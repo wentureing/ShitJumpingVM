@@ -185,9 +185,18 @@ object GuestDiagnosticsRegistration {
                             )
                             markIdx++
                         }
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        // 空 catch 会让"没有 +5s 日志"无法归因；落盘后继续。
+                        com.nextvm.core.common.DebugTrace.event(
+                            "native",
+                            "patch poller error at ${elapsed}ms: " +
+                                t.javaClass.simpleName + ": " + t.message
+                        )
                     }
                 }
+                com.nextvm.core.common.DebugTrace.event(
+                    "native", "patch poller done elapsed=${elapsed}ms applied=$lastApplied"
+                )
             }.apply { isDaemon = true; name = "nv-native-stats" }.start()
             // v124: repeating login-button check on the main looper.
             // Tab switches inside one Activity never resume a new
