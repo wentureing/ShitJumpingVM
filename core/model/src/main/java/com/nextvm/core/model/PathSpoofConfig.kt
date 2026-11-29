@@ -75,11 +75,13 @@ object PathSpoofConfig {
         }
         try {
             var section = ""
+            val seenSections = HashSet<String>()
             for (raw in f.readLines()) {
                 val line = raw.substringBefore('#').trim()
                 if (line.isEmpty()) continue
                 if (line.startsWith("[") && line.endsWith("]")) {
                     section = line.substring(1, line.length - 1).trim()
+                    seenSections.add(section)
                     continue
                 }
                 when (section) {
@@ -99,6 +101,23 @@ object PathSpoofConfig {
             }
         } catch (t: Throwable) {
             // 读失败：保持空集合（全部不豁免、全部族开启）= 旧行为
+        }
+        // 旧配置文件不补新节 => 新功能静默失效（已踩两次）。
+        // 这里只对"升级新增的两节"补默认值，老节保持用户可能是有意清空。
+        runCatching {
+            var changed = false
+            if (SECTION_CONTENT_ROOT !in seenSections) {
+                contentRootPkgs.add(DEFAULT_EXEMPT_PKG)
+                changed = true
+            }
+            if (SECTION_DIAG_ROOTS !in seenSections) {
+                diagRoots.add("/data/user/0/${VirtualConstants.HOST_PACKAGE}/files/")
+                changed = true
+            }
+            if (changed) {
+                storeFile = f
+                f.writeText(render())
+            }
         }
         loaded = true
     }

@@ -2568,12 +2568,13 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeGetHookStats(
     JNIEnv* env, jobject thiz)
 {
     (void)thiz;
-    char buf[640];
+    char buf[768];
     snprintf(buf, sizeof(buf),
              "libs=%d patched=%d applied=%d slots=%d "
              "skipped_self=%d skipped_system=%d "
              "skipped_self_host=%d skipped_graphics=%d skipped_syslib=%d "
-             "late_passes=%d late_libs=%d spoof=%d maps_lines=%d maps_hidden=%d",
+             "late_passes=%d late_libs=%d spoof=%d maps_lines=%d maps_hidden=%d "
+             "diag_no_xlat=%llu",
              g_native_stats.libs_scanned.load(),
              g_native_stats.libs_patched.load(),
              g_native_stats.libs_applied.load(),
@@ -2587,7 +2588,8 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeGetHookStats(
              g_native_stats.late_libs_added.load(),
              g_native_stats.spoof_calls.load(),
              g_native_stats.maps_lines.load(),
-             g_native_stats.maps_hidden.load());
+             g_native_stats.maps_hidden.load(),
+             static_cast<unsigned long long>(g_diag_no_xlat.load()));
     return env->NewStringUTF(buf);
 }
 
@@ -2650,6 +2652,10 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeSetDiagRoots(JNIEnv* env, jclas
         const int n = nextvm::diag::parse_roots(raw, store->arena, sizeof(store->arena), &store->roots);
         g_diag_store = store;
         g_diag_roots.store(n > 0 ? &store->roots : nullptr, std::memory_order_release);
+        // 落文件：guest 进程的 LOGI 会被 ROM 吞（见 AGENTS「等待约定」），必须走诊断文件
+        char line[512];
+        snprintf(line, sizeof(line), "diag roots set: count=%d csv=%s\n", n, raw);
+        ns_write_diag_line("/data/user/0/com.nextvm.app/files/checks.log", line);
         LOGI("diag roots set: count=%d csv=%s", n, raw);
     } else {
         LOGW("diag roots: OOM, ignored");
