@@ -30,5 +30,6 @@ static const char* const kDiagMarkersKotlinOnly[] = {
 };
 
 static const char* const kDiagMarkersCppOnly[] = {
+    "hook-syms.log",
     "-hooklog-",
 };

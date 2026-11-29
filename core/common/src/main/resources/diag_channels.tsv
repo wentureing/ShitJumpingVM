@@ -17,6 +17,7 @@
 #
 # 新增通道时：本文件加一行 -> 跑生成脚本 -> 提交两个文件。
 
+cpp	hook-syms.log	每个库实际打上的 GOT 符号清单（诊断用，C++ 生产）
 shared	debug-trace.log	DebugTrace 统一通道（Timber 文件 Tree）
 shared	checks.log	结构化检查结果（DiagnosticsHolder/FileSink）
 shared	seccomp-diag.log	seccomp 原始系统调用诊断

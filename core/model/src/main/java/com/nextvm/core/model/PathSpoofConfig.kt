@@ -25,6 +25,7 @@ object PathSpoofConfig {
     private const val SECTION_KINDS = "各族开关"
     private const val SECTION_CONTENT_ROOT = "内容目录外部化名单"
     private const val SECTION_DIAG_ROOTS = "诊断路径"
+    private const val SECTION_TIERS = "层级档位"
 
     /** 豁免的包名（不做任何路径形态欺骗） */
     private val exemptPkgs = ConcurrentHashMap.newKeySet<String>()
@@ -52,6 +53,15 @@ object PathSpoofConfig {
      */
     private val diagRoots = java.util.concurrent.CopyOnWriteArrayList<String>()
 
+    /**
+     * 每个包的档位（`bare` / `isolate` / `content` / `full`）。
+     *
+     * 档位是**配置预设**：查询时与显式名单叠加（显式节优先），不写死到集合里，
+     * 这样"改档位"和"改名单"互不干扰。未配置 => bare（等价历史行为）。
+     * 说明见 docs/设计/设计-白名单分级与hook生效矩阵.md
+     */
+    private val tierByPkg = ConcurrentHashMap<String, String>()
+
     @Volatile
     private var storeFile: File? = null
 
@@ -68,6 +78,7 @@ object PathSpoofConfig {
         kindOff.clear()
         contentRootPkgs.clear()
         diagRoots.clear()
+        tierByPkg.clear()
         if (!f.exists()) {
             writeTemplate(f)
             loaded = true
@@ -90,6 +101,14 @@ object PathSpoofConfig {
                     SECTION_SPOOF -> spoofPkgs.add(line)
                     SECTION_CONTENT_ROOT -> contentRootPkgs.add(line)
                 SECTION_DIAG_ROOTS -> if (line.endsWith("/") && !line.contains(".nextvm.app/virtual/data/") ) diagRoots.add(line)
+                SECTION_TIERS -> {
+                    val eq = line.indexOf('=')
+                    if (eq > 0) {
+                        val k = line.substring(0, eq).trim()
+                        val v = line.substring(eq + 1).trim().lowercase()
+                        if (k.isNotEmpty() && TIERS.contains(v)) tierByPkg[k] = v
+                    }
+                }
                 SECTION_KINDS -> {
                         val eq = line.indexOf('=')
                         if (eq > 0) {
@@ -125,7 +144,8 @@ object PathSpoofConfig {
 
     fun isLoaded(): Boolean = loaded
 
-    fun isGuestExempt(packageName: String): Boolean = exemptPkgs.contains(packageName)
+    fun isGuestExempt(packageName: String): Boolean =
+        exemptPkgs.contains(packageName) || tierOf(packageName).let { it == TIER_ISOLATE || it == TIER_CONTENT }
 
     fun exemptList(): List<String> = exemptPkgs.sorted()
 
@@ -136,12 +156,52 @@ object PathSpoofConfig {
     }
 
     /** 是否在欺骗名单里（未加载时由 [VirtualConstants.isPathFidelityGuest] 回落内置默认）。 */
-    fun isSpoofListed(packageName: String): Boolean = spoofPkgs.contains(packageName)
+    fun isSpoofListed(packageName: String): Boolean =
+        spoofPkgs.contains(packageName) || tierOf(packageName) == TIER_FULL
 
     fun spoofList(): List<String> = spoofPkgs.sorted()
 
     fun setSpoofListed(packageName: String, listed: Boolean): Boolean {
         val changed = if (listed) spoofPkgs.add(packageName) else spoofPkgs.remove(packageName)
+        if (changed) persist()
+        return changed
+    }
+
+    // ---------------- 层级档位（配置预设） ----------------
+
+    /** 完全默认：不豁免、不欺骗、不外部化。 */
+    const val TIER_BARE = "bare"
+
+    /** 只隔离：不做形态欺骗（路径用沙箱真路径），但保留隔离。 */
+    const val TIER_ISOLATE = "isolate"
+
+    /**
+     * 内容目录外部化：`getFilesDir()`/`getExternalFilesDir()` 返回 `vsandbox/<pkg>/…`。
+     *
+     * 面向 **WebView 及类似"暂时无法被容器 hook"的消费者**：它们要求路径真实可读且不含宿主包名。
+     * 注意：**不自动打开 L5 库白名单**（实测 G3 单库 patch 会让 via 崩在 fontDirectory），
+     * 等"最小一致集"问题解决后再由本档位选择性开启。
+     */
+    const val TIER_CONTENT = "content"
+
+    /** 反双开 + 合成路径（实验档位）。 */
+    const val TIER_FULL = "full"
+
+    val TIERS: Set<String> = setOf(TIER_BARE, TIER_ISOLATE, TIER_CONTENT, TIER_FULL)
+
+    /** 该包的档位；未配置 => bare（等价历史行为）。 */
+    fun tierOf(packageName: String): String = tierByPkg[packageName] ?: TIER_BARE
+
+    fun tierList(): List<Pair<String, String>> =
+        tierByPkg.entries.map { it.key to it.value }.sortedBy { it.first }
+
+    /** 设置档位；`bare` 等价删除。返回是否变化。 */
+    fun setTier(packageName: String, tier: String): Boolean {
+        val t = tier.lowercase()
+        if (!TIERS.contains(t)) return false
+        val old = tierByPkg[packageName]
+        if (t == TIER_BARE) tierByPkg.remove(packageName) else tierByPkg[packageName] = t
+        val changed = old != (if (t == TIER_BARE) null else t)
         if (changed) persist()
         return changed
     }
@@ -181,7 +241,7 @@ object PathSpoofConfig {
 
     /** 该 guest 的内容目录是否外部化（B 态）。 */
     fun isExternalContentListed(packageName: String): Boolean =
-        contentRootPkgs.contains(packageName)
+        contentRootPkgs.contains(packageName) || tierOf(packageName) == TIER_CONTENT
 
     fun externalContentList(): List<String> = contentRootPkgs.sorted()
 
@@ -233,6 +293,11 @@ object PathSpoofConfig {
         appendLine("# 这些前缀的路径**永不翻译**（诊断日志专用，优先级高于任何规则）")
         appendLine("# 必须以 / 结尾；不得包含 Android/data/ 或 virtual/data/（guest 数据区）。每行一个")
         diagRoots.forEach { appendLine(it) }
+        appendLine()
+        appendLine("[${SECTION_TIERS}]")
+        appendLine("# 一个包一个档位（配置预设）；未列出的包 = bare（等价历史行为）")
+        appendLine("# bare=不豁免不欺骗  isolate=只隔离  content=内容目录外部化(WebView类)  full=反双开+合成路径")
+        tierByPkg.entries.sortedBy { it.key }.forEach { appendLine("${it.key}=${it.value}") }
         appendLine()
         appendLine("[${SECTION_KINDS}]")
         appendLine("# 缺省 = on；off = 该族不产生合成路径（但规则仍注册，隔离不受影响）")

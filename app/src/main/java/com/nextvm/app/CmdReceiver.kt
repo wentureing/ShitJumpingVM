@@ -309,6 +309,40 @@ class CmdReceiver : BroadcastReceiver() {
                 list.forEach { Log.i(TAG, "CONTENT_ROOT pkg=$it") }
             }
 
+            ACTION_TIER_SET -> {
+                val pkg = intent.getStringExtra("pkg")
+                val tier = intent.getStringExtra("tier")
+                if (pkg.isNullOrBlank() || tier.isNullOrBlank()) {
+                    Log.w(TAG, "TIER_SET: missing --es pkg / --es tier")
+                    return
+                }
+                if (!com.nextvm.core.model.PathSpoofConfig.TIERS.contains(tier.lowercase())) {
+                    Log.w(
+                        TAG,
+                        "TIER_SET rejected: $tier (可选 " +
+                            com.nextvm.core.model.PathSpoofConfig.TIERS.joinToString("/") + ")"
+                    )
+                    return
+                }
+                val changed = com.nextvm.core.model.PathSpoofConfig.setTier(pkg, tier)
+                Log.i(
+                    TAG,
+                    "TIER_SET $pkg=$tier changed=$changed " +
+                        "list=${com.nextvm.core.model.PathSpoofConfig.tierList()} " +
+                        "（重启 guest 后生效）"
+                )
+            }
+
+            ACTION_TIER_LIST -> {
+                val list = com.nextvm.core.model.PathSpoofConfig.tierList()
+                Log.i(
+                    TAG,
+                    "TIER_LIST count=${list.size} " +
+                        "loaded=${com.nextvm.core.model.PathSpoofConfig.isLoaded()}"
+                )
+                list.forEach { Log.i(TAG, "TIER ${it.first}=${it.second}") }
+            }
+
             ACTION_DIAG_ROOT_ADD -> {
                 val path = intent.getStringExtra("path")
                 if (path.isNullOrBlank()) {
@@ -416,7 +450,9 @@ class CmdReceiver : BroadcastReceiver() {
         // --- 路径欺骗豁免（2026-11-25）---
         // 豁免 = 不做任何路径形态欺骗（不产生合成路径），但仍隔离到沙箱
         // 注意：改完需重启容器/guest 才生效
-        const val ACTION_DIAG_ROOT_ADD = "com.nextvm.cmd.DIAG_ROOT_ADD"
+        const val ACTION_TIER_SET = "com.nextvm.cmd.TIER_SET"
+    const val ACTION_TIER_LIST = "com.nextvm.cmd.TIER_LIST"
+    const val ACTION_DIAG_ROOT_ADD = "com.nextvm.cmd.DIAG_ROOT_ADD"
     const val ACTION_DIAG_ROOT_REMOVE = "com.nextvm.cmd.DIAG_ROOT_REMOVE"
     const val ACTION_DIAG_ROOT_LIST = "com.nextvm.cmd.DIAG_ROOT_LIST"
     const val ACTION_CONTENT_ROOT_ADD = "com.nextvm.cmd.CONTENT_ROOT_ADD"

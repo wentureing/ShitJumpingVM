@@ -1880,6 +1880,10 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
                                 const char* only_symbol = nullptr) {
     if (dynamic == nullptr) return false;
     int applied_here = 0;  // 本库成功替换的 GOT 槽数（N2-C 观测用）
+    // 诊断：本库实际打上的符号名（最多 12 个，超出截断）。用于回答
+    // "trace 里看不到某次 open，是 hook 没打上还是被过滤掉了"。
+    char applied_syms[192] = {0};
+    int applied_syms_n = 0;
 
     // Find required dynamic entries
     const ElfW(Sym)* symtab = nullptr;
@@ -2064,6 +2068,15 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
                     if (patch_got_entry(got_addr, g_hook_entries[h].hook_func,
                                        g_hook_entries[h].original_func)) {
                         ++applied_here;
+                        if (applied_syms_n < 12) {
+                            if (applied_syms_n > 0) {
+                                strncat(applied_syms, ",",
+                                        sizeof(applied_syms) - strlen(applied_syms) - 1);
+                            }
+                            strncat(applied_syms, sym_name,
+                                    sizeof(applied_syms) - strlen(applied_syms) - 1);
+                            ++applied_syms_n;
+                        }
                         LOGD("Hooked %s in %s (RELA)", sym_name, lib_name);
                     }
                     break;
@@ -2101,6 +2114,15 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
                     if (patch_got_entry(got_addr, g_hook_entries[h].hook_func,
                                        g_hook_entries[h].original_func)) {
                         ++applied_here;
+                        if (applied_syms_n < 12) {
+                            if (applied_syms_n > 0) {
+                                strncat(applied_syms, ",",
+                                        sizeof(applied_syms) - strlen(applied_syms) - 1);
+                            }
+                            strncat(applied_syms, sym_name,
+                                    sizeof(applied_syms) - strlen(applied_syms) - 1);
+                            ++applied_syms_n;
+                        }
                         LOGD("Hooked %s in %s (REL)", sym_name, lib_name);
                     }
                     break;
@@ -2111,6 +2133,15 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
 
     if (applied_here > 0) {
         g_native_stats.libs_applied.fetch_add(1, std::memory_order_relaxed);
+        // 诊断：把"这个库实际打上了哪些符号"落盘。
+        // 只对 app/沙箱库写（量小），避免 1000+ 系统库把文件刷爆。
+        if (lib_name != nullptr && (std::strstr(lib_name, "/data/") != nullptr ||
+                                    std::strstr(lib_name, "virtual") != nullptr)) {
+            char line[384];
+            snprintf(line, sizeof(line), "patch syms: applied=%d lib=%s syms=[%s]\n",
+                     applied_here, lib_name, applied_syms);
+            ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
+        }
     }
     javacore_dump_io_syms(lib_name);
     return applied_here > 0;
