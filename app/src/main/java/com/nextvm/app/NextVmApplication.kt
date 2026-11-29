@@ -52,6 +52,11 @@ class NextVmApplication : Application() {
             Timber.e(t, "ActivityBinderWrap install failed")
         }
 
+        // 2.9 首趟 native patch 必须同步：否则 hook 安装时刻不确定，
+        //     运行期早加载的库会一直不被 patch（实测出现过 4.3s 窗口）。
+        //     只同步这一步（两次 dl_iterate_phdr，几百 µs），其余重步骤仍在后台。
+        engine.initNativeHooksEarly(this)
+
         // 3. Initialize the rest of the Virtual Engine on a background thread
         //    (remaining steps are heavy — don't block main thread)
         appScope.launch {

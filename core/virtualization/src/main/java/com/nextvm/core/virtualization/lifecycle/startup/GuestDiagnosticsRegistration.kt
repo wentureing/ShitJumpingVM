@@ -18,6 +18,9 @@ import com.nextvm.core.virtualization.engine.LifecycleRecorder
 import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
 import com.nextvm.core.virtualization.lifecycle.VirtualApplicationManager.ApplicationRecord
 
+// 从 hook stats 字符串里取 applied=<n>（轮询降频判据）
+private val APPLIED_RE = Regex("applied=(\\d+)")
+
 /**
  * guest 侧诊断装配 + Activity 生命周期回调注册（每进程一次）。
  *
@@ -151,20 +154,37 @@ object GuestDiagnosticsRegistration {
             // 运行期二次采样：maps/spoof 计数发生在 bind 之后（探针 N10 读 /proc/self/maps 时）。
             // 只打两条（+5s / +20s），见 docs/架构/架构-native模块关系与技术路线.md §3。
             Thread {
+                // 前 3s 每 200ms 补一次 patch（兜底"非 libart/libdl 库发起的 dlopen"等
+                // M1/M2 覆盖不到的通路），连续 15 次无新增后降为 1s。
+                // +5s / +20s 仍保留原统计采样语义。
                 var elapsed = 0L
-                for ((atMs, label) in listOf(5_000L to "+5s", 20_000L to "+20s")) {
-                    val wait = atMs - elapsed
-                    if (wait > 0) Thread.sleep(wait)
-                    elapsed = atMs
+                var lastApplied = -1
+                var quietTicks = 0
+                val marks = listOf(5_000L to "+5s", 20_000L to "+20s")
+                var markIdx = 0
+                while (elapsed < 20_000L) {
+                    val interval = if (quietTicks >= 15) 1_000L else 200L
+                    Thread.sleep(interval)
+                    elapsed += interval
                     try {
-                        // N2-C 第 2 步：先主动触发一次延迟 patch（L6 —— bind 之后
-                        // System.loadLibrary 加载的 app 库本来永远补不上），再取统计。
                         val patched = nativeHookBridge.patchNewlyLoaded()
-                        com.nextvm.core.common.DebugTrace.event(
-                            "native",
-                            "hook stats($label): patchedNewly=$patched " +
-                                nativeHookBridge.hookStats()
-                        )
+                        val stats = nativeHookBridge.hookStats()
+                        val applied = APPLIED_RE.find(stats)
+                            ?.groupValues?.get(1)?.toIntOrNull() ?: -1
+                        if (applied == lastApplied) {
+                            quietTicks++
+                        } else {
+                            quietTicks = 0
+                            lastApplied = applied
+                        }
+                        while (markIdx < marks.size && elapsed >= marks[markIdx].first) {
+                            com.nextvm.core.common.DebugTrace.event(
+                                "native",
+                                "hook stats(${marks[markIdx].second}): " +
+                                    "patchedNewly=$patched $stats"
+                            )
+                            markIdx++
+                        }
                     } catch (_: Throwable) {
                     }
                 }

@@ -110,6 +110,9 @@ static std::mutex g_mutex;
 
 // Path redirection: source prefix → target prefix
 static std::unordered_map<std::string, std::string> g_path_redirects;
+// 加载监视开关（由 Kotlin 的 LibAllowDefaults.LOAD_MONITOR 经 JNI 下发）。
+// 关闭时 libart/libdl 的加载入口符号不会被 patch，行为回到 2026-11-29 之前。
+static std::atomic<bool> g_load_monitor{true};
 
 // Property spoofing: property name → spoofed value
 static std::unordered_map<std::string, std::string> g_property_spoofs;
@@ -1872,6 +1875,8 @@ static bool patch_got_entry(void** got_addr, void* new_func, void** old_func) {
 
     // Patch the GOT entry
     *got_addr = new_func;
+    // ARM 弱内存模型：写完 GOT 后必须让其它核可见（否则可能长时间读到旧函数指针）。
+    __sync_synchronize();
     g_native_stats.slots_patched.fetch_add(1, std::memory_order_relaxed);
 
     // Restore page permissions (read-only)
@@ -1895,6 +1900,9 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
     // "trace 里看不到某次 open，是 hook 没打上还是被过滤掉了"。
     char applied_syms[192] = {0};
     int applied_syms_n = 0;
+    // 诊断分项：.rela.plt 与 .rela.dyn 各打了多少槽
+    int applied_jmprel = 0;
+    int applied_rela_dyn = 0;
 
     // Find required dynamic entries
     const ElfW(Sym)* symtab = nullptr;
@@ -1904,6 +1912,10 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
     size_t rel_plt_size = 0;
     size_t rela_plt_size = 0;
     bool use_rela = false;
+    // .rela.dyn：全局函数指针形式的外部调用（R_AARCH64_GLOB_DAT）落在这里，
+    // 不在 .rela.plt。只遍历 JMPREL 会漏掉这类调用。
+    const ElfW(Rela)* rela_dyn = nullptr;
+    size_t rela_dyn_size = 0;
 
     for (const ElfW(Dyn)* dyn = dynamic; dyn->d_tag != DT_NULL; dyn++) {
         switch (dyn->d_tag) {
@@ -1924,6 +1936,12 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
                 break;
             case DT_PLTREL:
                 use_rela = (dyn->d_un.d_val == DT_RELA);
+                break;
+            case DT_RELA:
+                rela_dyn = reinterpret_cast<const ElfW(Rela)*>(dyn->d_un.d_ptr);
+                break;
+            case DT_RELASZ:
+                rela_dyn_size = dyn->d_un.d_val;
                 break;
         }
     }
@@ -2022,11 +2040,19 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
         }
     }
 
-    if (use_rela && rela_plt != nullptr && rela_plt_size > 0) {
+    // 两张重定位表共用同一套打槽逻辑：
+    //   .rela.plt（DT_JMPREL，JUMP_SLOT）—— PLT 跳转
+    //   .rela.dyn（DT_RELA，GLOB_DAT）  —— 全局函数指针形式的外部调用
+    const ElfW(Rela)* rela_tables[2] = {rela_plt, rela_dyn};
+    const size_t rela_sizes[2] = {rela_plt_size, rela_dyn_size};
+    for (int tbl = 0; tbl < 2; ++tbl) {
+        const ElfW(Rela)* rela_table = rela_tables[tbl];
+        const size_t rela_size = rela_sizes[tbl];
+        if (!use_rela || rela_table == nullptr || rela_size == 0) continue;
         // Process RELA entries (arm64, x86_64)
-        size_t count = rela_plt_size / sizeof(ElfW(Rela));
+        size_t count = rela_size / sizeof(ElfW(Rela));
         for (size_t i = 0; i < count; i++) {
-            const ElfW(Rela)& entry = rela_plt[i];
+            const ElfW(Rela)& entry = rela_table[i];
             size_t sym_idx = ELF_R_SYM(entry.r_info);
             if (sym_idx == 0) continue;
 
@@ -2041,8 +2067,15 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
             // v87: single-symbol pass (CM libDexHelper.so mmap-only)
             if (only_symbol != nullptr && strcmp(sym_name, only_symbol) != 0)
                 continue;
+            // 加载监视：libart/libdl 的"加载入口"这 1 个符号始终放行，
+            // 否则 hooked_android_dlopen_ext 永远接不到 System.loadLibrary 的加载完成事件。
+            const bool load_monitor =
+                g_load_monitor.load(std::memory_order_relaxed) &&
+                nextvm::libfilter::classify_load_monitor(lib_name, sym_name).allowed;
+
             // 受限模式（诊断全量 / G3 白名单）：只 patch 允许的符号
-            if ((ns_open_diag_enabled() || ns_lib_allow_hit(lib_name)) &&
+            if (!load_monitor &&
+                (ns_open_diag_enabled() || ns_lib_allow_hit(lib_name)) &&
                 !ns_allow_symbol(sym_name))
                 continue;
 
@@ -2079,6 +2112,7 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
                     if (patch_got_entry(got_addr, g_hook_entries[h].hook_func,
                                        g_hook_entries[h].original_func)) {
                         ++applied_here;
+                        if (tbl == 0) ++applied_jmprel; else ++applied_rela_dyn;
                         if (applied_syms_n < 12) {
                             if (applied_syms_n > 0) {
                                 strncat(applied_syms, ",",
@@ -2088,13 +2122,16 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
                                     sizeof(applied_syms) - strlen(applied_syms) - 1);
                             ++applied_syms_n;
                         }
-                        LOGD("Hooked %s in %s (RELA)", sym_name, lib_name);
+                        LOGD("Hooked %s in %s (%s)", sym_name, lib_name,
+                             tbl == 0 ? "RELA" : "RELA.DYN");
                     }
                     break;
                 }
             }
         }
-    } else if (rel_plt != nullptr && rel_plt_size > 0) {
+    }
+
+    if (!use_rela && rel_plt != nullptr && rel_plt_size > 0) {
         // Process REL entries (arm32, x86)
         size_t count = rel_plt_size / sizeof(ElfW(Rel));
         for (size_t i = 0; i < count; i++) {
@@ -2149,8 +2186,9 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
         if (lib_name != nullptr && (std::strstr(lib_name, "/data/") != nullptr ||
                                     std::strstr(lib_name, "virtual") != nullptr)) {
             char line[384];
-            snprintf(line, sizeof(line), "patch syms: applied=%d lib=%s syms=[%s]\n",
-                     applied_here, lib_name, applied_syms);
+            snprintf(line, sizeof(line),
+                     "patch syms: applied=%d jmprel=%d rela_dyn=%d lib=%s syms=[%s]\n",
+                     applied_here, applied_jmprel, applied_rela_dyn, lib_name, applied_syms);
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
         }
     }
@@ -2704,6 +2742,16 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeSetDiagRoots(JNIEnv* env, jclas
         LOGW("diag roots: OOM, ignored");
     }
     env->ReleaseStringUTFChars(csv, raw);
+}
+
+/* 加载监视开关：true = 放行 libart/libdl 的"加载入口"符号（各 1 个）。 */
+JNIEXPORT void JNICALL
+Java_com_nextvm_core_hook_NativeHookBridge_nativeSetLoadMonitor(
+    JNIEnv* env, jobject thiz, jboolean enable)
+{
+    (void)env; (void)thiz;
+    g_load_monitor.store(enable == JNI_TRUE, std::memory_order_relaxed);
+    LOGI("load monitor %s", enable == JNI_TRUE ? "enabled" : "disabled");
 }
 
 /* 最近 N 条「命中翻译 / 失败」的记录，每行：op err=<n> from -> to */

@@ -21,4 +21,17 @@ object LibAllowDefaults {
 
     /** 白名单库只 patch 这些符号（精确匹配，避免 open 命中 openat）。 */
     val SYM_ALLOW: List<String> = listOf("open", "openat", "stat", "access", "readlink")
+
+    /**
+     * 加载监视：对这些系统库各只放行 1 个"加载入口"符号。
+     *
+     * 命中后 `hooked_android_dlopen_ext` 才能接住 `System.loadLibrary` / `dlopen` 的加载完成事件，
+     * 从而对新加载的库立即 patch。**每个库只放行这 1 个符号**，该库其它符号仍按 classify_lib skip。
+     * 清空该列表即完全回退（native 侧 `g_load_monitor=false`）。
+     * 说明见 docs/设计/设计-嵌合方案v2-联网核实后完善.md §8
+     */
+    val LOAD_MONITOR: List<Pair<String, String>> = listOf(
+        "libart.so" to "android_dlopen_ext",
+        "libdl.so" to "__loader_android_dlopen_ext",
+    )
 }

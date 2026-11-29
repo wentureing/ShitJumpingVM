@@ -28,6 +28,20 @@ struct Verdict {
 /** 判定一个库要不要 GOT patch。system_libs_enabled 对应 NS_HOOK_SYSTEM_LIBS。 */
 Verdict classify_lib(const char* lib_name, bool system_libs_enabled);
 
+/**
+ * 加载监视：对极少数系统库，只放行"加载入口"这一个符号。
+ *
+ * 目的：让 System.loadLibrary / dlopen 的加载完成事件能被 hooked_android_dlopen_ext 接住。
+ * 命中时**只放行该符号**；该库其它符号仍按 classify_lib 的结论 skip。
+ * 说明见 docs/设计/设计-嵌合方案v2-联网核实后完善.md §8
+ */
+struct LoadMonitorVerdict {
+    bool allowed;
+    const char* lib_substr;  // 命中的规则所对应的库子串（未命中为 nullptr）
+};
+
+LoadMonitorVerdict classify_load_monitor(const char* lib_name, const char* sym_name);
+
 /** 逗号分隔列表里是否有"某一项出现在 subject 中"（用于短库名 vs 长路径）。 */
 bool list_matches(const char* csv, const char* subject);
 

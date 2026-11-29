@@ -14,7 +14,29 @@ bool has(const char* s, const char* needle) {
     return std::strstr(s, needle) != nullptr;
 }
 
+// 加载入口白名单：库名子串 -> 只放行这一个符号。
+// libart.so：Runtime.nativeLoad 经它的 PLT 调 android_dlopen_ext。
+// libdl.so：android_dlopen_ext 的薄封装转调 __loader_android_dlopen_ext。
+struct LoadMonitorRule {
+    const char* lib_substr;
+    const char* sym_exact;
+};
+constexpr LoadMonitorRule kLoadMonitorRules[] = {
+    {"libart.so", "android_dlopen_ext"},
+    {"libdl.so", "__loader_android_dlopen_ext"},
+};
+
 }  // namespace
+
+LoadMonitorVerdict classify_load_monitor(const char* lib_name, const char* sym_name) {
+    if (lib_name == nullptr || sym_name == nullptr) return {false, nullptr};
+    for (const LoadMonitorRule& r : kLoadMonitorRules) {
+        if (has(lib_name, r.lib_substr) && std::strcmp(sym_name, r.sym_exact) == 0) {
+            return {true, r.lib_substr};
+        }
+    }
+    return {false, nullptr};
+}
 
 Verdict classify_lib(const char* lib_name, bool system_libs_enabled) {
     // 原逻辑：lib_name == nullptr 时整段过滤被跳过（照常 patch）

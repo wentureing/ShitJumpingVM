@@ -240,6 +240,21 @@ class VirtualEngine @Inject constructor(
         ActivityBinderWrap.install(context)
     }
 
+    /**
+     * 首趟 native patch，**必须同步调用**（早于 guest 的 ContentProvider/Application.onCreate）。
+     *
+     * 只做两次 `dl_iterate_phdr`（几百 µs）；[initialize] 里仍会再调一次（幂等，直接返回）。
+     * 不同步会导致"hook 安装时刻不确定"，实测出现过 4.3s 窗口。
+     * 说明见 docs/设计/设计-嵌合方案v2-联网核实后完善.md §8.2
+     */
+    fun initNativeHooksEarly(context: Context) {
+        try {
+            nativeHookBridge.initNativeHooks(context)
+        } catch (e: Exception) {
+            Timber.tag(TAG).w(e, "initNativeHooksEarly failed — hooks install later")
+        }
+    }
+
     fun installActivityThreadHookEarly(context: Context) {
         try {
             // 1. Hidden API bypass (fast, ~10ms)

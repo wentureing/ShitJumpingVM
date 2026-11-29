@@ -166,6 +166,50 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ---- 加载监视（LOAD_MONITOR）：只对两个系统库各放行 1 个符号 ----
+    struct MonitorCase {
+        const char* name;
+        const char* lib;   // nullptr 表示 <null>
+        const char* sym;
+        bool expect;
+    };
+    const std::vector<MonitorCase> monitorCases = {
+        // 命中
+        {"M1_libart_android_dlopen_ext",
+         "/apex/com.android.art/lib64/libart.so", "android_dlopen_ext", true},
+        {"M2_libdl_loader_android_dlopen_ext",
+         "/apex/com.android.runtime/lib64/bionic/libdl.so",
+         "__loader_android_dlopen_ext", true},
+        // 同库的其它符号必须仍被拒绝（安全边界：不能顺手放开 open/stat）
+        {"M3_libart_open_rejected",
+         "/apex/com.android.art/lib64/libart.so", "open", false},
+        {"M4_libart_stat_rejected",
+         "/apex/com.android.art/lib64/libart.so", "stat", false},
+        {"M5_libdl_dlopen_rejected",
+         "/apex/com.android.runtime/lib64/bionic/libdl.so", "dlopen", false},
+        {"M6_libdl_loader_dlopen_rejected",
+         "/apex/com.android.runtime/lib64/bionic/libdl.so", "__loader_dlopen", false},
+        // 其它库即便符号名相同也不放行
+        {"M7_other_lib_same_sym_rejected",
+         "/system/lib64/libutils.so", "android_dlopen_ext", false},
+        {"M8_app_lib_rejected",
+         "/data/app/~~x==/a-1/lib/arm64/libfoo.so", "android_dlopen_ext", false},
+        // 空指针
+        {"M9_null_lib", nullptr, "android_dlopen_ext", false},
+        {"M10_null_sym", "/apex/com.android.art/lib64/libart.so", nullptr, false},
+    };
+    for (const auto& c : monitorCases) {
+        ++total;
+        const auto v = nextvm::libfilter::classify_load_monitor(c.lib, c.sym);
+        if (v.allowed == c.expect) {
+            std::cout << "[ok] load_monitor " << c.name << "\n";
+        } else {
+            ++failed;
+            std::cerr << "[FAIL] load_monitor " << c.name << " expected=" << c.expect
+                      << " actual=" << v.allowed << "\n";
+        }
+    }
+
     std::cout << "lib_filter_test: " << (total - failed) << "/" << total << " passed\n";
     return failed == 0 ? 0 : 1;
 }

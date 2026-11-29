@@ -429,13 +429,21 @@ class NativeHookBridge @Inject constructor() {
         pkgAllow: Collection<String> = LibAllowDefaults.PKG_ALLOW,
         libAllow: Collection<String> = LibAllowDefaults.LIB_ALLOW,
         symAllow: Collection<String> = LibAllowDefaults.SYM_ALLOW,
+        loadMonitor: Collection<Pair<String, String>> = LibAllowDefaults.LOAD_MONITOR,
     ) {
         nativeSetLibAllow(
             pkgAllow.joinToString(","),
             libAllow.joinToString(","),
             symAllow.joinToString(","),
         )
+        // 加载监视只有开关语义（规则表在 native 内置，不在运行时下发）
+        val enableLoadMonitor = loadMonitor.isNotEmpty()
+        nativeSetLoadMonitor(enableLoadMonitor)
+        Timber.tag(TAG).i("load monitor: %s", enableLoadMonitor)
     }
+
+    /** 加载监视开关（libart/libdl 各 1 个符号）。false = 回到 2026-11-29 之前的行为。 */
+    private external fun nativeSetLoadMonitor(enable: Boolean)
 
     fun setupAppRedirections(guestPackageName: String, instanceId: String, sandboxDataDir: String) {
         // B 态（内容目录外部化）：Android/data/<guest>/ 族指向 vsandbox/<pkg>/external_data/，
