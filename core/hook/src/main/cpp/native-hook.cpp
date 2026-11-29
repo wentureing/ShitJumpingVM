@@ -2123,6 +2123,19 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
         size_t count = rela_size / sizeof(ElfW(Rela));
         for (size_t i = 0; i < count; i++) {
             const ElfW(Rela)& entry = rela_table[i];
+            // .rela.dyn 只处理 GLOB_DAT（arm64=1025）：那是"全局函数指针"。
+            // RELATIVE/ABS64/COPY 等类型的 r_offset 未必是函数指针，误 patch 会让
+            // 后续调用跳到错误地址（实测 SIGSEGV，崩在 probe-runner 线程）。
+            // .rela.plt 全是 JUMP_SLOT，保持原行为不加类型判断。
+            if (tbl == 1) {
+#if defined(__aarch64__)
+                const unsigned rtype =
+                    static_cast<unsigned>(entry.r_info & 0xffffffffULL);
+                if (rtype != 1025) continue;
+#else
+                continue;
+#endif
+            }
             size_t sym_idx = ELF_R_SYM(entry.r_info);
             if (sym_idx == 0) continue;
 
