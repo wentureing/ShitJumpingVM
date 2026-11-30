@@ -261,24 +261,42 @@ static orig_loader_android_dlopen_ext_t real_loader_android_dlopen_ext = nullptr
 // via System.loadLibrary) receive the same GOT hooks as startup libraries.
 static void patch_newly_loaded_libraries();
 
-// ==================== 异步 patch 请求（2026-11-29） ====================
+// ==================== 异步 patch 请求（2026-11-29；exp/patchB 改为按库名） ====================
 //
 // `dlopen` 的返回点被 GPU 初始化(EGL/GLES)、ART native 库加载、WebView 共享，
 // 在那个线程上做"遍历 8000 库 + 多次 mprotect + 持锁"会打乱调用方时序
 // （实测：探针 UiProbe 触发 enableHardwareAcceleration → nCreateProxy 卡死 → 崩溃）。
 //
-// 因此 hook 内只置 dirty + notify（µs 级），由专用线程统一执行 pass。
-// 新库被 patch 的延迟 ≈ 线程唤醒时间（几十 µs），不是轮询间隔。
+// exp/patchB：hook 内只登记"刚加载的库名"（µs 级），线程只 patch 它，
+// 不再遍历全部已加载库 —— 遍历范围从"全部库"缩小到"1 个库"。
 static std::mutex g_patch_req_mu;
 static std::condition_variable g_patch_req_cv;
-static std::atomic<bool> g_patch_dirty{false};
-static std::atomic<uint64_t> g_patch_requests{0};   // 观测：hook 触发了多少次
+static std::atomic<uint64_t> g_patch_requests{0};   // 观测：hook 登记了多少次
 static std::atomic<uint64_t> g_patch_passes{0};     // 观测：线程实际执行了多少次
 
-/** hook 内调用：只置位 + 唤醒，成本恒定。 */
-static void request_patch_pass() {
+// ==================== exp/patchB：只 patch 刚加载的库 ====================
+//
+// 机制差异：不再"新库加载 → 遍历全部已加载库"，而是"记下刚加载的库名 → 线程只 patch 它"。
+// 全量遍历只在 nativeInit 首趟与白名单重评时使用（install_hooks_callback 保持不变）。
+static std::mutex g_pending_mu;
+static std::vector<std::string> g_pending_names;
+static std::atomic<uint64_t> g_pending_drops{0};  // 观测：队列满丢弃次数
+
+/** hook 内调用：登记刚加载的库（basename），O(1)，不请求全量遍历。 */
+static void request_patch_lib(const char* filename) {
+    if (filename == nullptr || filename[0] == '\0') return;
+    const char* slash = strrchr(filename, '/');
+    const char* base = slash != nullptr ? slash + 1 : filename;
+    if (base[0] == '\0') return;
     g_patch_requests.fetch_add(1, std::memory_order_relaxed);
-    g_patch_dirty.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(g_pending_mu);
+        if (g_pending_names.size() >= 64) {
+            g_pending_drops.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        g_pending_names.emplace_back(base);
+    }
     g_patch_req_cv.notify_one();
 }
 
@@ -1245,9 +1263,9 @@ static void* hooked_dlopen(const char* filename, int flags) {
                      filename != nullptr ? filename : "(null)", who);
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
         }
-        // 异步：只置 dirty + 唤醒专用线程（图形栈库跳过，其 patch 恒为 skip）
+        // exp/patchB：只登记刚加载的库名（图形栈库跳过，其 patch 恒为 skip）
         if (!is_graphics_load(filename)) {
-            request_patch_pass();
+            request_patch_lib(filename);
         } else {
             char gline[256];
             snprintf(gline, sizeof(gline),
@@ -1295,7 +1313,7 @@ static void* hooked_android_dlopen_ext(const char* filename, int flags,
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
         }
         if (!is_graphics_load(filename)) {
-            request_patch_pass();
+            request_patch_lib(filename);
         } else {
             char gline[256];
             snprintf(gline, sizeof(gline), "load monitor skip graphics: %s\n",
@@ -1337,7 +1355,7 @@ static void* hooked_loader_android_dlopen_ext(
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
         }
         if (!is_graphics_load(filename)) {
-            request_patch_pass();
+            request_patch_lib(filename);
         } else {
             char gline[256];
             snprintf(gline, sizeof(gline), "load monitor skip graphics: %s\n",
@@ -2733,32 +2751,83 @@ static void patch_newly_loaded_libraries() {
     in_pass = false;
 }
 
+/** exp/patchB：只 patch 名字匹配的那一个库，不碰任何"别人的库"。
+ *  返回是否真的打上了槽；库已卸载或名字不符则返回 false。 */
+static bool patch_lib_by_name(const char* base_name) {
+    struct Ctx {
+        const char* want;
+        bool applied;
+        bool found;
+    } ctx{base_name, false, false};
+    dl_iterate_phdr(
+        [](struct dl_phdr_info* info, size_t, void* data) -> int {
+            Ctx* c = static_cast<Ctx*>(data);
+            if (info->dlpi_name == nullptr || info->dlpi_addr == 0) return 0;
+            const char* slash = strrchr(info->dlpi_name, '/');
+            const char* bn = slash != nullptr ? slash + 1 : info->dlpi_name;
+            if (bn == nullptr || strcmp(bn, c->want) != 0) return 0;
+            c->found = true;
+            if (g_patched_bases.count(info->dlpi_addr) != 0) return 1;
+            const ElfW(Dyn)* dyn = nullptr;
+            for (int i = 0; i < info->dlpi_phnum; i++) {
+                if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) {
+                    dyn = reinterpret_cast<const ElfW(Dyn)*>(
+                        info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
+                    break;
+                }
+            }
+            if (dyn != nullptr) {
+                c->applied = patch_library_got(info->dlpi_addr, info->dlpi_name, dyn);
+                g_native_stats.libs_patched.fetch_add(1, std::memory_order_relaxed);
+                if (c->applied || ns_lib_allow_configured()) {
+                    g_patched_bases.insert(info->dlpi_addr);
+                }
+            }
+            return 1;
+        },
+        &ctx);
+    return ctx.applied;
+}
+
 /**
- * 异步 patch 线程（2026-11-29）。
+ * 异步 patch 线程（2026-11-29；exp/patchB 改为按库名逐个 patch）。
  *
- * hook 内只 request_patch_pass()；实际遍历 8000 库 + mprotect 全部在这里做，
- * 从而把 `dlopen` 返回点还给调用方（GPU/ART/WebView 的初始化时序不再被打断）。
+ * hook 内只登记库名；线程只 patch 登记的那几个库（通常 1 个），
+ * 不再遍历全部已加载库 —— 于是也不会碰到"别人的"半就绪/已卸载库。
  * 等待上限 200ms 只是兜底（正常情况下 notify 立刻唤醒，延迟几十 µs）。
  */
 static void patch_thread_main() {
     for (;;) {
+        std::vector<std::string> todo;
         {
             std::unique_lock<std::mutex> lk(g_patch_req_mu);
             g_patch_req_cv.wait_for(lk, std::chrono::milliseconds(200), [] {
-                return g_patch_dirty.load(std::memory_order_acquire);
+                std::lock_guard<std::mutex> g(g_pending_mu);
+                return !g_pending_names.empty();
             });
-            if (!g_patch_dirty.exchange(false, std::memory_order_acq_rel)) continue;
+            std::lock_guard<std::mutex> g(g_pending_mu);
+            todo.swap(g_pending_names);
         }
+        if (todo.empty()) continue;
         const uint64_t n = g_patch_passes.fetch_add(1, std::memory_order_relaxed) + 1;
-        patch_newly_loaded_libraries();
+        size_t applied = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_patch_mutex);
+            for (const auto& name : todo) {
+                if (patch_lib_by_name(name.c_str())) ++applied;
+            }
+        }
         // 每 20 次打一行，避免刷爆 hook-syms.log
         if (n == 1 || n % 20 == 0) {
-            char line[192];
+            char line[256];
             snprintf(line, sizeof(line),
-                     "patch async pass #%llu req=%llu done\n",
+                     "patch async pass #%llu req=%llu libs=%zu applied=%zu drop=%llu done\n",
                      static_cast<unsigned long long>(n),
                      static_cast<unsigned long long>(
-                         g_patch_requests.load(std::memory_order_relaxed)));
+                         g_patch_requests.load(std::memory_order_relaxed)),
+                     todo.size(), applied,
+                     static_cast<unsigned long long>(
+                         g_pending_drops.load(std::memory_order_relaxed)));
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
         }
     }
