@@ -74,6 +74,9 @@ std::atomic<uint64_t> g_diag_no_xlat{0};
 #include <vector>
 #include <mutex>
 #include <atomic>
+#include <thread>
+#include <condition_variable>
+#include <chrono>
 #include <cerrno>
 #include <signal.h>
 #include <pthread.h>
@@ -257,6 +260,39 @@ static orig_loader_android_dlopen_ext_t real_loader_android_dlopen_ext = nullptr
 // libraries loaded after nativeInit (e.g. a packer shell's .so brought in
 // via System.loadLibrary) receive the same GOT hooks as startup libraries.
 static void patch_newly_loaded_libraries();
+
+// ==================== 异步 patch 请求（2026-11-29） ====================
+//
+// `dlopen` 的返回点被 GPU 初始化(EGL/GLES)、ART native 库加载、WebView 共享，
+// 在那个线程上做"遍历 8000 库 + 多次 mprotect + 持锁"会打乱调用方时序
+// （实测：探针 UiProbe 触发 enableHardwareAcceleration → nCreateProxy 卡死 → 崩溃）。
+//
+// 因此 hook 内只置 dirty + notify（µs 级），由专用线程统一执行 pass。
+// 新库被 patch 的延迟 ≈ 线程唤醒时间（几十 µs），不是轮询间隔。
+static std::mutex g_patch_req_mu;
+static std::condition_variable g_patch_req_cv;
+static std::atomic<bool> g_patch_dirty{false};
+static std::atomic<uint64_t> g_patch_requests{0};   // 观测：hook 触发了多少次
+static std::atomic<uint64_t> g_patch_passes{0};     // 观测：线程实际执行了多少次
+
+/** hook 内调用：只置位 + 唤醒，成本恒定。 */
+static void request_patch_pass() {
+    g_patch_requests.fetch_add(1, std::memory_order_relaxed);
+    g_patch_dirty.store(true, std::memory_order_release);
+    g_patch_req_cv.notify_one();
+}
+
+/** 图形栈库加载：其 patch 恒为 skip（classify_lib 判 kGraphicsStack），
+ *  触发 pass 只会白遍历 8000 库，且在图形初始化的敏感窗口内 —— 直接不触发。 */
+static bool is_graphics_load(const char* filename) {
+    if (filename == nullptr) return false;
+    return strstr(filename, "libEGL") != nullptr ||
+           strstr(filename, "libGLES") != nullptr ||
+           strstr(filename, "GLESv") != nullptr ||
+           strstr(filename, "vulkan") != nullptr ||
+           strstr(filename, "adreno") != nullptr ||
+           strstr(filename, "llvm-glnext") != nullptr;
+}
 
 // ==================== Path Redirection Logic ====================
 
@@ -1209,7 +1245,16 @@ static void* hooked_dlopen(const char* filename, int flags) {
                      filename != nullptr ? filename : "(null)", who);
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
         }
-        patch_newly_loaded_libraries();
+        // 异步：只置 dirty + 唤醒专用线程（图形栈库跳过，其 patch 恒为 skip）
+        if (!is_graphics_load(filename)) {
+            request_patch_pass();
+        } else {
+            char gline[256];
+            snprintf(gline, sizeof(gline),
+                     "load monitor skip graphics: %s\n",
+                     filename != nullptr ? filename : "(null)");
+            ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", gline);
+        }
     }
     return handle;
 }
@@ -1249,7 +1294,14 @@ static void* hooked_android_dlopen_ext(const char* filename, int flags,
                      filename != nullptr ? filename : "(null)", who);
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
         }
-        patch_newly_loaded_libraries();
+        if (!is_graphics_load(filename)) {
+            request_patch_pass();
+        } else {
+            char gline[256];
+            snprintf(gline, sizeof(gline), "load monitor skip graphics: %s\n",
+                     filename != nullptr ? filename : "(null)");
+            ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", gline);
+        }
     }
     return handle;
 }
@@ -1284,7 +1336,14 @@ static void* hooked_loader_android_dlopen_ext(
                      filename != nullptr ? filename : "(null)", who);
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
         }
-        patch_newly_loaded_libraries();
+        if (!is_graphics_load(filename)) {
+            request_patch_pass();
+        } else {
+            char gline[256];
+            snprintf(gline, sizeof(gline), "load monitor skip graphics: %s\n",
+                     filename != nullptr ? filename : "(null)");
+            ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", gline);
+        }
     }
     return handle;
 }
@@ -2674,6 +2733,45 @@ static void patch_newly_loaded_libraries() {
     in_pass = false;
 }
 
+/**
+ * 异步 patch 线程（2026-11-29）。
+ *
+ * hook 内只 request_patch_pass()；实际遍历 8000 库 + mprotect 全部在这里做，
+ * 从而把 `dlopen` 返回点还给调用方（GPU/ART/WebView 的初始化时序不再被打断）。
+ * 等待上限 200ms 只是兜底（正常情况下 notify 立刻唤醒，延迟几十 µs）。
+ */
+static void patch_thread_main() {
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> lk(g_patch_req_mu);
+            g_patch_req_cv.wait_for(lk, std::chrono::milliseconds(200), [] {
+                return g_patch_dirty.load(std::memory_order_acquire);
+            });
+            if (!g_patch_dirty.exchange(false, std::memory_order_acq_rel)) continue;
+        }
+        const uint64_t n = g_patch_passes.fetch_add(1, std::memory_order_relaxed) + 1;
+        patch_newly_loaded_libraries();
+        // 每 20 次打一行，避免刷爆 hook-syms.log
+        if (n == 1 || n % 20 == 0) {
+            char line[192];
+            snprintf(line, sizeof(line),
+                     "patch async pass #%llu req=%llu done\n",
+                     static_cast<unsigned long long>(n),
+                     static_cast<unsigned long long>(
+                         g_patch_requests.load(std::memory_order_relaxed)));
+            ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
+        }
+    }
+}
+
+static void start_patch_thread_once() {
+    static std::atomic<bool> started{false};
+    if (started.exchange(true)) return;
+    std::thread(patch_thread_main).detach();
+    ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log",
+                       "patch async thread started\n");
+}
+
 // ==================== JNI Bridge ====================
 
 extern "C" {
@@ -2704,6 +2802,8 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeInit(
 
     g_initialized = true;
     LOGI("Native hook engine initialized (hooks_installed=%d)", g_hooks_installed);
+    // 异步 patch 线程：dlopen 返回路径上只置 dirty，实际遍历在这里做。
+    start_patch_thread_once();
     return JNI_TRUE;
 }
 
@@ -2744,7 +2844,7 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeGetHookStats(
              "skipped_self=%d skipped_system=%d "
              "skipped_self_host=%d skipped_graphics=%d skipped_syslib=%d "
              "late_passes=%d late_libs=%d spoof=%d maps_lines=%d maps_hidden=%d "
-             "rules=%zu diag_no_xlat=%llu",
+             "rules=%zu diag_no_xlat=%llu patch_req=%llu patch_pass=%llu",
              g_native_stats.libs_scanned.load(),
              g_native_stats.libs_patched.load(),
              g_native_stats.libs_applied.load(),
@@ -2760,7 +2860,9 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeGetHookStats(
              g_native_stats.maps_lines.load(),
              g_native_stats.maps_hidden.load(),
              g_path_redirects.size(),
-             static_cast<unsigned long long>(g_diag_no_xlat.load()));
+             static_cast<unsigned long long>(g_diag_no_xlat.load()),
+             static_cast<unsigned long long>(g_patch_requests.load()),
+             static_cast<unsigned long long>(g_patch_passes.load()));
     return env->NewStringUTF(buf);
 }
 
