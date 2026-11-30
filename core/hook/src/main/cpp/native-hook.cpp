@@ -2005,6 +2005,18 @@ static bool patch_got_entry(void** got_addr, void* new_func, void** old_func) {
     return true;
 }
 
+/** exp/patchA：dynamic 条目里的 d_ptr 只有在 linker 完成重定位后才是绝对地址；
+ *  异步 patch 线程可能看到尚未重定位的库（真机 d_ptr=0x9d98 / fault=0x9da0）。 */
+static inline uintptr_t ns_fix_dyn_ptr(uintptr_t base, uintptr_t p) {
+    if (p == 0) return 0;
+    return (base != 0 && p < base) ? p + base : p;
+}
+
+/** exp/patchA：合法指针必须落在该库起始地址之上的 256MB 窗口内。 */
+static inline bool ns_dyn_ptr_ok(uintptr_t base, uintptr_t p) {
+    return p != 0 && p >= base && (p - base) < (256ull << 20);
+}
+
 /**
  * Process a single loaded shared object: find its GOT and patch entries.
  *
@@ -2015,6 +2027,7 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
                                 const ElfW(Dyn)* dynamic,
                                 const char* only_symbol = nullptr) {
     if (dynamic == nullptr) return false;
+    int unreloc = 0;  // exp/patchA：本库里被判定"指针仍不可用"的 dynamic 项数
     int applied_here = 0;  // 本库成功替换的 GOT 槽数（N2-C 观测用）
     // 诊断：本库实际打上的符号名（最多 12 个，超出截断）。用于回答
     // "trace 里看不到某次 open，是 hook 没打上还是被过滤掉了"。
@@ -2040,15 +2053,19 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
     for (const ElfW(Dyn)* dyn = dynamic; dyn->d_tag != DT_NULL; dyn++) {
         switch (dyn->d_tag) {
             case DT_SYMTAB:
-                symtab = reinterpret_cast<const ElfW(Sym)*>(dyn->d_un.d_ptr);
+                symtab = reinterpret_cast<const ElfW(Sym)*>(
+                    ns_fix_dyn_ptr(base_addr, dyn->d_un.d_ptr));
                 break;
             case DT_STRTAB:
-                strtab = reinterpret_cast<const char*>(dyn->d_un.d_ptr);
+                strtab = reinterpret_cast<const char*>(
+                    ns_fix_dyn_ptr(base_addr, dyn->d_un.d_ptr));
                 break;
             case DT_JMPREL:
                 // Could be REL or RELA depending on DT_PLTREL
-                rel_plt = reinterpret_cast<const ElfW(Rel)*>(dyn->d_un.d_ptr);
-                rela_plt = reinterpret_cast<const ElfW(Rela)*>(dyn->d_un.d_ptr);
+                rel_plt = reinterpret_cast<const ElfW(Rel)*>(
+                    ns_fix_dyn_ptr(base_addr, dyn->d_un.d_ptr));
+                rela_plt = reinterpret_cast<const ElfW(Rela)*>(
+                    ns_fix_dyn_ptr(base_addr, dyn->d_un.d_ptr));
                 break;
             case DT_PLTRELSZ:
                 rel_plt_size = dyn->d_un.d_val;
@@ -2058,12 +2075,40 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
                 use_rela = (dyn->d_un.d_val == DT_RELA);
                 break;
             case DT_RELA:
-                rela_dyn = reinterpret_cast<const ElfW(Rela)*>(dyn->d_un.d_ptr);
+                rela_dyn = reinterpret_cast<const ElfW(Rela)*>(
+                    ns_fix_dyn_ptr(base_addr, dyn->d_un.d_ptr));
                 break;
             case DT_RELASZ:
                 rela_dyn_size = dyn->d_un.d_val;
                 break;
         }
+    }
+
+    // exp/patchA：归一化后仍不合理的指针一律丢弃（宁可不 patch，也不能解引用野指针）。
+    if (symtab != nullptr && !ns_dyn_ptr_ok(base_addr, (uintptr_t)symtab)) {
+        symtab = nullptr;
+        ++unreloc;
+    }
+    if (strtab != nullptr && !ns_dyn_ptr_ok(base_addr, (uintptr_t)strtab)) {
+        strtab = nullptr;
+        ++unreloc;
+    }
+    if (rela_plt != nullptr && !ns_dyn_ptr_ok(base_addr, (uintptr_t)rela_plt)) {
+        rela_plt = nullptr;
+        rel_plt = nullptr;
+        ++unreloc;
+    }
+    if (rela_dyn != nullptr && !ns_dyn_ptr_ok(base_addr, (uintptr_t)rela_dyn)) {
+        rela_dyn = nullptr;
+        ++unreloc;
+    }
+    if (unreloc > 0) {
+        char uline[288];
+        snprintf(uline, sizeof(uline),
+                 "patch skip: unrelocated lib=%s base=%p n=%d\n",
+                 lib_name != nullptr ? lib_name : "(null)",
+                 reinterpret_cast<void*>(base_addr), unreloc);
+        ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", uline);
     }
 
     // ============ Hook 作用域过滤（sandboxsensor）============
