@@ -1579,21 +1579,20 @@ static FsOpStats g_fs_unlink_stats;
 static FsOpStats g_fs_rename_stats;
 static std::atomic<int> g_fs_logs{0};
 
-static const int FS_RECENT_CAP = 32;
+static constexpr int FS_RECENT_CAP = 32;
 struct FsRecord {
     char op[12];
     char from[192];
     char to[192];
     int err;
 };
-static FsRecord g_fs_recent[FS_RECENT_CAP];
-static std::atomic<int> g_fs_recent_seq{0};
+// 取模覆盖环（机制在 core/diag_ring.h）；g_fs_recent_mu 仍由调用方持有，模板不加锁
+static nextvm::diag::OverwriteRing<FsRecord, FS_RECENT_CAP> g_fs_recent_ring;
 static std::mutex g_fs_recent_mu;
 
 static void fs_record(const char* op, const char* from, const char* to, int err) {
     std::lock_guard<std::mutex> guard(g_fs_recent_mu);
-    int seq = g_fs_recent_seq.fetch_add(1);
-    FsRecord& r = g_fs_recent[seq % FS_RECENT_CAP];
+    FsRecord& r = g_fs_recent_ring.next(nullptr);
     snprintf(r.op, sizeof(r.op), "%s", op == nullptr ? "?" : op);
     snprintf(r.from, sizeof(r.from), "%s", from == nullptr ? "" : from);
     snprintf(r.to, sizeof(r.to), "%s", to == nullptr ? "" : to);
@@ -3008,10 +3007,10 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeGetFsRecent(
     std::string out;
     {
         std::lock_guard<std::mutex> guard(g_fs_recent_mu);
-        int count = g_fs_recent_seq.load();
-        int start = count > FS_RECENT_CAP ? count - FS_RECENT_CAP : 0;
+        const int count = g_fs_recent_ring.seq();
+        const int start = count > FS_RECENT_CAP ? count - FS_RECENT_CAP : 0;
         for (int i = start; i < count; ++i) {
-            FsRecord& r = g_fs_recent[i % FS_RECENT_CAP];
+            const FsRecord& r = g_fs_recent_ring.at(i);
             char line[420];
             snprintf(line, sizeof(line), "%s err=%d %s -> %s\n",
                      r.op, r.err, r.from, r.to);
@@ -3032,7 +3031,7 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeResetFsStats(
     g_fs_rename_stats.reset();
     g_fs_logs.store(0);
     std::lock_guard<std::mutex> guard(g_fs_recent_mu);
-    g_fs_recent_seq.store(0);
+    g_fs_recent_ring.reset();
 }
 
 JNIEXPORT void JNICALL
