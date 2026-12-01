@@ -7492,15 +7492,14 @@ struct JavaIoRecord {
     int flags;
 };
 
-static const int JAVA_IO_RECENT_CAP = 32;
-static JavaIoRecord g_java_io_recent[JAVA_IO_RECENT_CAP];
-static std::atomic<int> g_java_io_recent_seq{0};
+static constexpr int JAVA_IO_RECENT_CAP = 32;
+// 取模覆盖环（机制在 core/diag_ring.h）；g_java_io_recent_mu 仍由调用方持有，模板不加锁
+static nextvm::diag::OverwriteRing<JavaIoRecord, JAVA_IO_RECENT_CAP> g_java_io_recent_ring;
 static std::mutex g_java_io_recent_mu;
 
 static void java_io_record(const char* op, const char* path, int err, int flags) {
     std::lock_guard<std::mutex> guard(g_java_io_recent_mu);
-    int seq = g_java_io_recent_seq.fetch_add(1);
-    JavaIoRecord& r = g_java_io_recent[seq % JAVA_IO_RECENT_CAP];
+    JavaIoRecord& r = g_java_io_recent_ring.next(nullptr);
     snprintf(r.path, sizeof(r.path), "%s", path == nullptr ? "" : path);
     snprintf(r.op, sizeof(r.op), "%s", op == nullptr ? "?" : op);
     r.err = err;
@@ -8561,11 +8560,11 @@ Java_com_nextvm_core_hook_JavaIoHooks_nativeGetRecent(
 {
     (void)thiz;
     std::lock_guard<std::mutex> guard(g_java_io_recent_mu);
-    int seq = g_java_io_recent_seq.load();
+    int seq = g_java_io_recent_ring.seq();
     int count = seq < JAVA_IO_RECENT_CAP ? seq : JAVA_IO_RECENT_CAP;
     std::string out;
     for (int i = seq - count; i < seq; ++i) {
-        const JavaIoRecord& r = g_java_io_recent[i % JAVA_IO_RECENT_CAP];
+        const JavaIoRecord& r = g_java_io_recent_ring.at(i);
         char line[288];
         snprintf(line, sizeof(line), "#%d %s err=%d flags=0x%x %s\n",
                  i, r.op, r.err, static_cast<unsigned>(r.flags), r.path);
@@ -8585,8 +8584,11 @@ Java_com_nextvm_core_hook_JavaIoHooks_nativeClearRecent(
     (void)env;
     (void)thiz;
     std::lock_guard<std::mutex> guard(g_java_io_recent_mu);
-    g_java_io_recent_seq.store(0);
-    memset(g_java_io_recent, 0, sizeof(g_java_io_recent));
+    g_java_io_recent_ring.reset();
+    // 与原实现等价：清零 seq 的同时也清零数据（原为 memset 整个数组）
+    for (int i = 0; i < JAVA_IO_RECENT_CAP; ++i) {
+        g_java_io_recent_ring.at(i) = JavaIoRecord{};
+    }
 }
 
 } // extern "C"
