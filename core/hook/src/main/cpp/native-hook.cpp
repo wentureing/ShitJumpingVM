@@ -33,6 +33,8 @@
 #include "core/diag_ring.h"
 // GOT patch 纯计算（指针归一化 / 动态段解析 / 重定位遍历），host 可测
 #include "core/got_patch.h"
+// /proc spoof 纯逻辑（路径判定 / status-stat-maps 文本变换），host 可测
+#include "core/proc_spoof.h"
 
 // 诊断 marker 合并数组容量（三张表之和的量级；超出会被截断，不影响正确性）
 constexpr int kDiagMarkerCapacity = 64;
@@ -374,37 +376,22 @@ static bool is_proc_self_path(const char* path) {
 // ==================== Hook Implementations ====================
 
 // ==================== /proc/self Spoof Content ====================
+// 路径判定与文本变换在 core/proc_spoof（R2-2 搬出）；本文件只留 IO 与 fd 构造。
+// 用别名保持既有调用点的写法不变（枚举的唯一实现在 core）。
+using ProcSpoofKind = nextvm::procspoof::Kind;
+constexpr ProcSpoofKind PROC_SPOOF_NONE = ProcSpoofKind::kNone;
+constexpr ProcSpoofKind PROC_SPOOF_CMDLINE = ProcSpoofKind::kCmdline;
+constexpr ProcSpoofKind PROC_SPOOF_MAPS = ProcSpoofKind::kMaps;
+constexpr ProcSpoofKind PROC_SPOOF_COMM = ProcSpoofKind::kComm;
+constexpr ProcSpoofKind PROC_SPOOF_STATUS = ProcSpoofKind::kStatus;
+constexpr ProcSpoofKind PROC_SPOOF_STAT = ProcSpoofKind::kStat;
 
-enum ProcSpoofKind {
-    PROC_SPOOF_NONE = 0,
-    PROC_SPOOF_CMDLINE,
-    PROC_SPOOF_MAPS,
-    PROC_SPOOF_COMM,
-    PROC_SPOOF_STATUS,
-    PROC_SPOOF_STAT
-};
-
-// 以下 5 个函数已搬到 core/path_spoof.cpp（N1a）。门面只绑全局状态（guest 包名）。
-[[maybe_unused]] static bool maps_line_visible(const char* line) {
-    return nextvm::spoof::maps_line_visible(line);
-}
-
-[[maybe_unused]] static std::string synthetic_apk_path() {
-    return nextvm::spoof::synthetic_apk_path(g_spoofed_package_name);
-}
-
-[[maybe_unused]] static std::string synthetic_lib_path(const std::string& file_name) {
-    return nextvm::spoof::synthetic_lib_path(g_spoofed_package_name, file_name);
-}
-
+// path_spoof 的门面：只保留仍有调用点的（maps_line_visible / synthetic_* / transform_maps_line
+// 在 R2-2 之后已无调用点，随本批删除）。
 static bool rewrite_virtual_path(const std::string& path, std::string& out,
                                  bool* host_fallback = nullptr) {
     return nextvm::spoof::rewrite_virtual_path(g_spoofed_package_name, path, out,
                                                host_fallback);
-}
-
-static bool transform_maps_line(const char* line, std::string& out) {
-    return nextvm::spoof::transform_maps_line(g_spoofed_package_name, line, out);
 }
 
 static std::string build_spoofed_maps() {
@@ -429,26 +416,22 @@ static std::string build_spoofed_maps() {
         }
         return real;
     }
-    std::string result;
+    // 读文件留在这里；逐行变换与计数在 core/proc_spoof（R2-2 搬出）。
+    std::string real;
     int fd = real_open != nullptr ? real_open("/proc/self/maps", O_RDONLY) : -1;
-    if (fd < 0) return result;
-    FILE* in = fdopen(fd, "r");
-    if (in == nullptr) {
-        close(fd);
-        return result;
+    if (fd < 0) return real;
+    char buf[4096];
+    ssize_t n;
+    while ((n = read(fd, buf, sizeof(buf))) > 0) {
+        real.append(buf, static_cast<size_t>(n));
     }
-    char line[4096];
-    while (fgets(line, sizeof(line), in)) {
-        g_native_stats.maps_lines.fetch_add(1, std::memory_order_relaxed);
-        std::string out;
-        if (transform_maps_line(line, out)) {
-            result += out;
-        } else {
-            g_native_stats.maps_hidden.fetch_add(1, std::memory_order_relaxed);
-        }
-    }
-    fclose(in);
-    return result;
+    close(fd);
+    if (real.empty()) return real;
+
+    const auto t = nextvm::procspoof::transform_maps_text(real, g_spoofed_package_name);
+    g_native_stats.maps_lines.fetch_add(t.lines, std::memory_order_relaxed);
+    g_native_stats.maps_hidden.fetch_add(t.hidden, std::memory_order_relaxed);
+    return t.text;
 }
 
 /**
@@ -473,26 +456,11 @@ static std::string read_whole_file(const char* path) {
 }
 
 static std::string build_spoofed_status(const char* src_path = nullptr) {
-    std::string content = read_whole_file(
+    const std::string content = read_whole_file(
         src_path != nullptr ? src_path : "/proc/self/status");
-
-    size_t pos = std::string::npos;
-    if (content.compare(0, 6, "Name:\t") == 0) {
-        pos = 0;
-    } else {
-        size_t p = content.find("\nName:\t");
-        if (p != std::string::npos) pos = p + 1;
-    }
-    if (pos != std::string::npos) {
-        size_t line_end = content.find('\n', pos);
-        std::string name_line = "Name:\t" + g_spoofed_package_name.substr(0, 15);
-        if (line_end == std::string::npos) {
-            content = content.substr(0, pos) + name_line + "\n";
-        } else {
-            content = content.substr(0, pos) + name_line + content.substr(line_end);
-        }
-    }
-    return content;
+    // 文本变换在 core/proc_spoof（R2-2 搬出）
+    return nextvm::procspoof::patch_status_text(content,
+                                                g_spoofed_package_name.substr(0, 15));
 }
 
 /**
@@ -501,16 +469,11 @@ static std::string build_spoofed_status(const char* src_path = nullptr) {
  * guest's comm. Every other field (pid, timings, sizes) stays real.
  */
 static std::string build_spoofed_stat(const char* src_path = nullptr) {
-    std::string content = read_whole_file(
+    const std::string content = read_whole_file(
         src_path != nullptr ? src_path : "/proc/self/stat");
-    size_t open = content.find('(');
-    size_t close = content.rfind(')');
-    if (open != std::string::npos && close != std::string::npos && close > open) {
-        content = content.substr(0, open + 1) +
-                  g_spoofed_package_name.substr(0, 15) +
-                  content.substr(close);
-    }
-    return content;
+    // 文本变换在 core/proc_spoof（R2-2 搬出）
+    return nextvm::procspoof::patch_stat_text(content,
+                                              g_spoofed_package_name.substr(0, 15));
 }
 
 /**
@@ -520,59 +483,13 @@ static std::string build_spoofed_stat(const char* src_path = nullptr) {
  * Java side never armed spoofing via nativeSpoofProcSelf).
  */
 static ProcSpoofKind match_proc_spoof(const char* path) {
-    if (g_proc_spoof_suspended.load(std::memory_order_relaxed)) {
-        return PROC_SPOOF_NONE;
-    }
-    if (path == nullptr || g_spoofed_package_name.empty()) return PROC_SPOOF_NONE;
-
-    const char* base = nullptr;
-    long owner_pid = -1;  // pid the requested file describes
-    if (strncmp(path, "/proc/self/", 11) == 0) {
-        base = path + 11;
-        owner_pid = static_cast<long>(getpid());
-    } else if (strncmp(path, "/proc/", 6) == 0) {
-        char* end = nullptr;
-        long pid = strtol(path + 6, &end, 10);
-        if (end != nullptr && *end == '/') {
-            // Own pid — or the armed guest process's pid, which is what
-            // a forked child of the guest reads when it inspects its
-            // parent (dual-process checks). The stub's own parent (the
-            // zygote) deliberately does NOT match in the armed process
-            // itself, because there owner references use getpid().
-            if (pid == static_cast<long>(getpid()) ||
-                pid == static_cast<long>(g_spoofed_pid)) {
-                base = end + 1;
-                owner_pid = pid;
-            }
-        }
-    }
-    if (base == nullptr) return PROC_SPOOF_NONE;
-
-    if (strcmp(base, "cmdline") == 0) return PROC_SPOOF_CMDLINE;
-    if (strcmp(base, "maps") == 0) return PROC_SPOOF_MAPS;
-    if (strcmp(base, "comm") == 0) return PROC_SPOOF_COMM;
-    if (strcmp(base, "status") == 0) return PROC_SPOOF_STATUS;
-    if (strcmp(base, "stat") == 0) return PROC_SPOOF_STAT;
-
-    // /proc/<pid>/task/<tid>/<file>: threads share the process cmdline,
-    // so that leaf spoofs for every tid. comm/status/stat only betray
-    // the guest for the MAIN thread (tid == pid), whose name is the
-    // stub's "m.nextvm.app:pN"; the other threads carry generic ART
-    // names identical to a stock app process and pass through real.
-    if (strncmp(base, "task/", 5) == 0) {
-        char* end = nullptr;
-        long tid = strtol(base + 5, &end, 10);
-        if (end != nullptr && *end == '/') {
-            const char* leaf = end + 1;
-            if (strcmp(leaf, "cmdline") == 0) return PROC_SPOOF_CMDLINE;
-            if (tid == owner_pid) {
-                if (strcmp(leaf, "comm") == 0) return PROC_SPOOF_COMM;
-                if (strcmp(leaf, "status") == 0) return PROC_SPOOF_STATUS;
-                if (strcmp(leaf, "stat") == 0) return PROC_SPOOF_STAT;
-            }
-        }
-    }
-    return PROC_SPOOF_NONE;
+    nextvm::procspoof::MatchParams p;
+    p.path = path;
+    p.armed_pkg = g_spoofed_package_name.c_str();
+    p.armed_pid = static_cast<long>(g_spoofed_pid);
+    p.self_pid = static_cast<long>(getpid());
+    p.suspended = g_proc_spoof_suspended.load(std::memory_order_relaxed);
+    return nextvm::procspoof::match(p);
 }
 
 static bool write_all_fd(int fd, const char* data, size_t len) {
