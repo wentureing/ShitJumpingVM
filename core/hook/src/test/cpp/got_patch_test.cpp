@@ -23,16 +23,16 @@ constexpr std::uintptr_t kBase = 0x100000;  // 1 MiB
 constexpr std::size_t kWin = nextvm::gotpatch::kMaxRelocWindowBytes;
 
 // G1: 未重定位（p < base）→ 加 base；已重定位/0 → 原样
+// 注意：base 必须**远大于** p 才能构造"未重定位"（真实库 base 是 0x7xxx_xxxxxx，文件偏移是几十 KB）。
 void g1_fix_dyn_ptr() {
     using nextvm::gotpatch::fix_dyn_ptr;
-    expect(fix_dyn_ptr(0x1000, 0) == 0, "G1 p=0 -> 0");
-    expect(fix_dyn_ptr(0x1000, 0x9d98) == 0xad98, "G1 p<base -> p+base");
+    expect(fix_dyn_ptr(0x7000000000ull, 0) == 0, "G1 p=0 -> 0");
+    // 真机崩溃现场：base 很大、d_ptr=0x9d98 是文件内偏移
+    expect(fix_dyn_ptr(0x7000000000ull, 0x9d98) == 0x7000009d98ull,
+           "G1 p<base -> p+base (real crash scene)");
     expect(fix_dyn_ptr(0x1000, 0x2000) == 0x2000, "G1 p>base -> unchanged");
     expect(fix_dyn_ptr(0x1000, 0x1000) == 0x1000, "G1 p==base -> unchanged");
     expect(fix_dyn_ptr(0, 0x9d98) == 0x9d98, "G1 base=0 -> unchanged");
-    // 真机崩溃现场（d_ptr=0x9d98 / fault=0x9da0 同一库）
-    expect(fix_dyn_ptr(0x7000000000ull, 0x9d98) == 0x7000009d98ull,
-           "G1 real crash scene rebased");
 }
 
 // G2: 窗口校验边界（含 256MB 整点）
