@@ -31,6 +31,8 @@
 #include "core/diag_path.h"
 // 有界诊断记录缓冲（header-only，零堆分配）：v148 / FsRecord / JavaIo 三处共用机制
 #include "core/diag_ring.h"
+// GOT patch 纯计算（指针归一化 / 动态段解析 / 重定位遍历），host 可测
+#include "core/got_patch.h"
 
 // 诊断 marker 合并数组容量（三张表之和的量级；超出会被截断，不影响正确性）
 constexpr int kDiagMarkerCapacity = 64;
@@ -2003,18 +2005,6 @@ static bool patch_got_entry(void** got_addr, void* new_func, void** old_func) {
     return true;
 }
 
-/** exp/patchA：dynamic 条目里的 d_ptr 只有在 linker 完成重定位后才是绝对地址；
- *  异步 patch 线程可能看到尚未重定位的库（真机 d_ptr=0x9d98 / fault=0x9da0）。 */
-static inline uintptr_t ns_fix_dyn_ptr(uintptr_t base, uintptr_t p) {
-    if (p == 0) return 0;
-    return (base != 0 && p < base) ? p + base : p;
-}
-
-/** exp/patchA：合法指针必须落在该库起始地址之上的 256MB 窗口内。 */
-static inline bool ns_dyn_ptr_ok(uintptr_t base, uintptr_t p) {
-    return p != 0 && p >= base && (p - base) < (256ull << 20);
-}
-
 /**
  * Process a single loaded shared object: find its GOT and patch entries.
  *
@@ -2025,7 +2015,6 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
                                 const ElfW(Dyn)* dynamic,
                                 const char* only_symbol = nullptr) {
     if (dynamic == nullptr) return false;
-    int unreloc = 0;  // exp/patchA：本库里被判定"指针仍不可用"的 dynamic 项数
     int applied_here = 0;  // 本库成功替换的 GOT 槽数（N2-C 观测用）
     // 诊断：本库实际打上的符号名（最多 12 个，超出截断）。用于回答
     // "trace 里看不到某次 open，是 hook 没打上还是被过滤掉了"。
@@ -2035,77 +2024,33 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
     int applied_jmprel = 0;
     int applied_rela_dyn = 0;
 
-    // Find required dynamic entries
-    const ElfW(Sym)* symtab = nullptr;
-    const char* strtab = nullptr;
-    const ElfW(Rel)* rel_plt = nullptr;
-    const ElfW(Rela)* rela_plt = nullptr;
-    size_t rel_plt_size = 0;
-    size_t rela_plt_size = 0;
-    bool use_rela = false;
+    // 解析 PT_DYNAMIC + 指针归一化/窗口校验：纯逻辑在 core/got_patch（R2-6 搬出）。
+    // 原来这里有两份等价实现（ns_fix_dyn_ptr 与 rebase_ptr lambda），已合并为一份。
+    if (base_addr == 0) {
+        LOGW("Skipping %s: base_addr=0, cannot rebase dynamic pointers", lib_name);
+        return false;
+    }
+    const nextvm::gotpatch::DynLayout layout =
+        nextvm::gotpatch::parse_dynamic(base_addr, dynamic);
+    const ElfW(Sym)* symtab = layout.symtab;
+    const char* strtab = layout.strtab;
+    const ElfW(Rel)* rel_plt =
+        reinterpret_cast<const ElfW(Rel)*>(const_cast<ElfW(Rela)*>(layout.rela_plt));
+    const ElfW(Rela)* rela_plt = layout.rela_plt;
+    const size_t rel_plt_size = layout.rela_plt_size;
+    const size_t rela_plt_size = layout.rela_plt_size;
+    const bool use_rela = layout.use_rela;
     // .rela.dyn：全局函数指针形式的外部调用（R_AARCH64_GLOB_DAT）落在这里，
     // 不在 .rela.plt。只遍历 JMPREL 会漏掉这类调用。
-    const ElfW(Rela)* rela_dyn = nullptr;
-    size_t rela_dyn_size = 0;
+    const ElfW(Rela)* rela_dyn = layout.rela_dyn;
+    const size_t rela_dyn_size = layout.rela_dyn_size;
 
-    for (const ElfW(Dyn)* dyn = dynamic; dyn->d_tag != DT_NULL; dyn++) {
-        switch (dyn->d_tag) {
-            case DT_SYMTAB:
-                symtab = reinterpret_cast<const ElfW(Sym)*>(
-                    ns_fix_dyn_ptr(base_addr, dyn->d_un.d_ptr));
-                break;
-            case DT_STRTAB:
-                strtab = reinterpret_cast<const char*>(
-                    ns_fix_dyn_ptr(base_addr, dyn->d_un.d_ptr));
-                break;
-            case DT_JMPREL:
-                // Could be REL or RELA depending on DT_PLTREL
-                rel_plt = reinterpret_cast<const ElfW(Rel)*>(
-                    ns_fix_dyn_ptr(base_addr, dyn->d_un.d_ptr));
-                rela_plt = reinterpret_cast<const ElfW(Rela)*>(
-                    ns_fix_dyn_ptr(base_addr, dyn->d_un.d_ptr));
-                break;
-            case DT_PLTRELSZ:
-                rel_plt_size = dyn->d_un.d_val;
-                rela_plt_size = dyn->d_un.d_val;
-                break;
-            case DT_PLTREL:
-                use_rela = (dyn->d_un.d_val == DT_RELA);
-                break;
-            case DT_RELA:
-                rela_dyn = reinterpret_cast<const ElfW(Rela)*>(
-                    ns_fix_dyn_ptr(base_addr, dyn->d_un.d_ptr));
-                break;
-            case DT_RELASZ:
-                rela_dyn_size = dyn->d_un.d_val;
-                break;
-        }
-    }
-
-    // exp/patchA：归一化后仍不合理的指针一律丢弃（宁可不 patch，也不能解引用野指针）。
-    if (symtab != nullptr && !ns_dyn_ptr_ok(base_addr, (uintptr_t)symtab)) {
-        symtab = nullptr;
-        ++unreloc;
-    }
-    if (strtab != nullptr && !ns_dyn_ptr_ok(base_addr, (uintptr_t)strtab)) {
-        strtab = nullptr;
-        ++unreloc;
-    }
-    if (rela_plt != nullptr && !ns_dyn_ptr_ok(base_addr, (uintptr_t)rela_plt)) {
-        rela_plt = nullptr;
-        rel_plt = nullptr;
-        ++unreloc;
-    }
-    if (rela_dyn != nullptr && !ns_dyn_ptr_ok(base_addr, (uintptr_t)rela_dyn)) {
-        rela_dyn = nullptr;
-        ++unreloc;
-    }
-    if (unreloc > 0) {
+    if (layout.unrelocated > 0) {
         char uline[288];
         snprintf(uline, sizeof(uline),
                  "patch skip: unrelocated lib=%s base=%p n=%d\n",
                  lib_name != nullptr ? lib_name : "(null)",
-                 reinterpret_cast<void*>(base_addr), unreloc);
+                 reinterpret_cast<void*>(base_addr), layout.unrelocated);
         ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", uline);
     }
 
@@ -2160,32 +2105,6 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
     if (symtab == nullptr || strtab == nullptr) return false;
     // 只有 .rela.dyn 的库（无 PLT 表）也必须处理。
     if (rel_plt == nullptr && rela_plt == nullptr && rela_dyn == nullptr) return false;
-
-    // Normalize dynamic-segment pointers. On Android 17 many libraries keep
-    // link-time virtual addresses (offsets relative to the load bias) in their
-    // in-memory PT_DYNAMIC entries instead of relocated absolute addresses.
-    // Any d_ptr below base_addr is such an offset and must be rebased by the
-    // load bias; pointers at/above base_addr are already absolute and are left
-    // untouched. The previous code only rebased symtab/strtab when they were
-    // below 0x10000 — real offsets are routinely larger than that (e.g.
-    // strtab=0x23250), and rela_plt/rel_plt were never rebased at all — so
-    // essentially every library failed the readability probes below and was
-    // skipped (observed: 354 skipped, 0 hooked on Android 17 / SDK 37).
-    if (base_addr == 0) {
-        LOGW("Skipping %s: base_addr=0, cannot rebase dynamic pointers", lib_name);
-        return false;
-    }
-    auto rebase_ptr = [base_addr](uintptr_t p) -> uintptr_t {
-        return (p != 0 && p < base_addr) ? base_addr + p : p;
-    };
-    symtab = reinterpret_cast<const ElfW(Sym)*>(
-        rebase_ptr(reinterpret_cast<uintptr_t>(symtab)));
-    strtab = reinterpret_cast<const char*>(
-        rebase_ptr(reinterpret_cast<uintptr_t>(strtab)));
-    rel_plt = reinterpret_cast<const ElfW(Rel)*>(
-        rebase_ptr(reinterpret_cast<uintptr_t>(rel_plt)));
-    rela_plt = reinterpret_cast<const ElfW(Rela)*>(
-        rebase_ptr(reinterpret_cast<uintptr_t>(rela_plt)));
 
     // Verify symtab and strtab are actually readable memory
     if (!is_address_readable(symtab, sizeof(ElfW(Sym))) ||
