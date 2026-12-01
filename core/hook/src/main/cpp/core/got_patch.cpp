@@ -2,6 +2,8 @@
 // 说明见 docs/代码镜像/core/hook/cpp/core/got_patch.md
 #include "got_patch.h"
 
+#include "lib_filter.h"  // should_patch_reloc：重定位类型筛选的唯一实现
+
 
 namespace nextvm {
 namespace gotpatch {
@@ -74,6 +76,48 @@ DynLayout parse_dynamic(std::uintptr_t base, const ElfW(Dyn)* dynamic) {
         ++out.unrelocated;
     }
     return out;
+}
+
+void for_each_reloc(const DynLayout& layout, std::uintptr_t base, bool is_aarch64,
+                    ReadableFn readable, WantSymFn want, OnHitFn on_hit, void* ctx) {
+    if (!layout.use_rela || want == nullptr || on_hit == nullptr) return;
+    if (layout.symtab == nullptr || layout.strtab == nullptr) return;
+
+    const ElfW(Rela)* tables[2] = {layout.rela_plt, layout.rela_dyn};
+    const std::size_t sizes[2] = {layout.rela_plt_size, layout.rela_dyn_size};
+
+    for (int tbl = 0; tbl < 2; ++tbl) {
+        const ElfW(Rela)* table = tables[tbl];
+        const std::size_t size = sizes[tbl];
+        if (table == nullptr || size == 0) continue;
+
+        const std::size_t count = size / sizeof(ElfW(Rela));
+        for (std::size_t i = 0; i < count; ++i) {
+            const ElfW(Rela)& entry = table[i];
+            const unsigned type = static_cast<unsigned>(entry.r_info & 0xffffffffULL);
+            // .rela.dyn 只处理 GLOB_DAT：RELATIVE/ABS64/COPY 的 r_offset 未必是函数指针，
+            // 误 patch 会让后续调用跳到错误地址（实测 SIGSEGV，崩在 probe-runner 线程）。
+            if (!nextvm::libfilter::should_patch_reloc(tbl, type, is_aarch64)) continue;
+
+            const std::size_t sym_idx = static_cast<std::size_t>(entry.r_info >> 32);
+            if (sym_idx == 0) continue;
+
+            const ElfW(Sym)* sym = &layout.symtab[sym_idx];
+            if (readable != nullptr && !readable(sym, sizeof(ElfW(Sym)), ctx)) continue;
+
+            const char* name = layout.strtab + sym->st_name;
+            if (readable != nullptr && !readable(name, 1, ctx)) continue;
+            if (name[0] == '\0') continue;
+
+            if (!want(name, sym_idx, ctx)) continue;
+
+            RelocHit hit;
+            hit.got_addr = base + static_cast<std::uintptr_t>(entry.r_offset);
+            hit.sym_index = sym_idx;
+            hit.table = tbl;
+            on_hit(hit, ctx);
+        }
+    }
 }
 
 }  // namespace gotpatch

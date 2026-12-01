@@ -143,6 +143,125 @@ void g7_null_dynamic() {
            "G7 null dynamic -> empty layout");
 }
 
+// ---- 遍历段（R2-6b）：直接构造 DynLayout，绕过窗口校验 ----
+struct RelocFixture {
+    ElfW(Sym) syms[4];
+    char strtab[16];
+    ElfW(Rela) plt[3];
+    ElfW(Rela) dyn[3];
+
+    void build() {
+        std::memset(syms, 0, sizeof(syms));
+        std::memset(strtab, 0, sizeof(strtab));
+        std::memcpy(strtab, "\0foo\0bar\0", 9);
+        syms[1].st_name = 1;  // "foo"
+        syms[2].st_name = 5;  // "bar"
+
+        std::memset(plt, 0, sizeof(plt));
+        plt[0].r_offset = 0x100;
+        plt[0].r_info = (1ull << 32) | 1026u;  // JUMP_SLOT foo
+        plt[1].r_offset = 0x108;
+        plt[1].r_info = (2ull << 32) | 1026u;  // JUMP_SLOT bar
+        plt[2].r_offset = 0x110;
+        plt[2].r_info = (0ull << 32) | 1026u;  // sym_idx=0 → 跳过
+
+        std::memset(dyn, 0, sizeof(dyn));
+        dyn[0].r_offset = 0x200;
+        dyn[0].r_info = (1ull << 32) | 1025u;  // GLOB_DAT foo → 命中
+        dyn[1].r_offset = 0x208;
+        dyn[1].r_info = (2ull << 32) | 1027u;  // RELATIVE bar → 跳过
+        dyn[2].r_offset = 0x210;
+        dyn[2].r_info = (1ull << 32) | 1025u;  // GLOB_DAT foo → 命中
+    }
+
+    nextvm::gotpatch::DynLayout layout() const {
+        nextvm::gotpatch::DynLayout L;
+        L.symtab = syms;
+        L.strtab = strtab;
+        L.rela_plt = plt;
+        L.rela_plt_size = sizeof(plt);
+        L.rela_dyn = dyn;
+        L.rela_dyn_size = sizeof(dyn);
+        L.use_rela = true;
+        L.unrelocated = 0;
+        return L;
+    }
+};
+
+struct Counter {
+    int hits = 0;
+    int plt = 0;
+    int dyn = 0;
+    std::uintptr_t first_got = 0;
+    int foo = 0;
+    int bar = 0;
+};
+
+bool want_all(const char* name, std::size_t, void* ctx) {
+    Counter* c = static_cast<Counter*>(ctx);
+    if (std::strcmp(name, "foo") == 0) ++c->foo;
+    if (std::strcmp(name, "bar") == 0) ++c->bar;
+    return true;
+}
+
+void on_hit(const nextvm::gotpatch::RelocHit& h, void* ctx) {
+    Counter* c = static_cast<Counter*>(ctx);
+    if (c->hits == 0) c->first_got = h.got_addr;
+    ++c->hits;
+    if (h.table == 0) ++c->plt;
+    if (h.table == 1) ++c->dyn;
+}
+
+bool want_foo_only(const char* name, std::size_t, void*) {
+    return std::strcmp(name, "foo") == 0;
+}
+
+// G8: 只挑 GLOB_DAT（.rela.dyn）+ 跳过 RELATIVE / sym_idx=0
+void g8_reloc_type_filter() {
+    RelocFixture f;
+    f.build();
+    const auto L = f.layout();
+    Counter c;
+    nextvm::gotpatch::for_each_reloc(L, kBase, /*is_aarch64=*/true, nullptr, want_all,
+                                     on_hit, &c);
+    expect(c.plt == 2, "G8 plt hits == 2 (sym_idx=0 skipped)");
+    expect(c.dyn == 2, "G8 dyn hits == 2 (RELATIVE skipped)");
+    expect(c.hits == 4, "G8 total hits == 4");
+}
+
+// G9: GOT 槽地址 = base + r_offset
+void g9_got_addr() {
+    RelocFixture f;
+    f.build();
+    const auto L = f.layout();
+    Counter c;
+    nextvm::gotpatch::for_each_reloc(L, kBase, true, nullptr, want_all, on_hit, &c);
+    expect(c.first_got == kBase + 0x100, "G9 got_addr == base + r_offset");
+}
+
+// G10: want 过滤生效（只认 foo）
+void g10_want_filter() {
+    RelocFixture f;
+    f.build();
+    const auto L = f.layout();
+    Counter c;
+    nextvm::gotpatch::for_each_reloc(L, kBase, true, nullptr, want_foo_only, on_hit, &c);
+    // .rela.plt: foo = 1；.rela.dyn: foo ×2 = 2 → 3
+    expect(c.hits == 3, "G10 want filter -> 3 hits");
+    expect(c.bar == 0, "G10 bar filtered out");
+}
+
+// G11: use_rela=false → 不遍历（arm32 走 REL 分支，本函数不处理）
+void g11_no_rela() {
+    RelocFixture f;
+    f.build();
+    auto L = f.layout();
+    L.use_rela = false;
+    Counter c;
+    nextvm::gotpatch::for_each_reloc(L, kBase, true, nullptr, want_all, on_hit, &c);
+    expect(c.hits == 0, "G11 no traversal when REL");
+}
+
 }  // namespace
 
 int main() {
@@ -153,6 +272,10 @@ int main() {
     g5_parse_out_of_window();
     g6_base_zero();
     g7_null_dynamic();
+    g8_reloc_type_filter();
+    g9_got_addr();
+    g10_want_filter();
+    g11_no_rela();
 
     std::printf("got_patch: pass=%d fail=%d\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

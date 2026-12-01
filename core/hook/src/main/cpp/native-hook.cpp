@@ -2005,6 +2005,103 @@ static bool patch_got_entry(void** got_addr, void* new_func, void** old_func) {
     return true;
 }
 
+// ==================== R2-6b：RELA 遍历的回调（策略层）====================
+// 纯遍历在 core/got_patch::for_each_reloc；这里只做"该不该 patch / 怎么写槽"。
+constexpr int kAppliedSymsCap = 192;
+
+struct GotPatchCtx {
+    const char* lib_name = nullptr;
+    const char* only_symbol = nullptr;
+    int applied_here = 0;
+    int applied_jmprel = 0;
+    int applied_rela_dyn = 0;
+    char* applied_syms = nullptr;
+    int applied_syms_n = 0;
+    int matched_hook = -1;
+};
+
+static bool got_readable(const void* addr, std::size_t len, void* /*ctx*/) {
+    return is_address_readable(addr, len);
+}
+
+static bool got_want_sym(const char* sym_name, std::size_t /*sym_index*/, void* vctx) {
+    GotPatchCtx* c = static_cast<GotPatchCtx*>(vctx);
+    // v87: single-symbol pass (CM libDexHelper.so mmap-only)
+    if (c->only_symbol != nullptr && strcmp(sym_name, c->only_symbol) != 0) return false;
+    // 加载监视：libart/libdl 的"加载入口"这 1 个符号始终放行，
+    // 否则 hooked_android_dlopen_ext 永远接不到 System.loadLibrary 的加载完成事件。
+    const bool load_monitor =
+        g_load_monitor.load(std::memory_order_relaxed) &&
+        nextvm::libfilter::classify_load_monitor(c->lib_name, sym_name).allowed;
+    if (load_monitor) {
+        char mline[320];
+        snprintf(mline, sizeof(mline), "load monitor allow lib=%s sym=%s\n",
+                 c->lib_name != nullptr ? c->lib_name : "(null)", sym_name);
+        ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", mline);
+    }
+    // 受限模式（诊断全量 / G3 白名单）：只 patch 允许的符号
+    if (!load_monitor && (ns_open_diag_enabled() || ns_lib_allow_hit(c->lib_name)) &&
+        !ns_allow_symbol(sym_name)) {
+        return false;
+    }
+    // 深挖：libjavacore 的 PLT 里到底有哪些 I/O 符号，哪些没被我们 hook
+    if (c->lib_name != nullptr && strstr(c->lib_name, "libjavacore") != nullptr) {
+        static const char* const kIoSyms[] = {
+            "open", "openat", "open64", "openat64", "__open_2", "__openat_2",
+            "fopen", "fopen64", "stat", "stat64", "lstat", "statx",
+            "access", "faccessat", "readlink", "readlinkat",
+            "mkdir", "unlink", "rename", "opendir"};
+        for (const char* io : kIoSyms) {
+            if (strcmp(sym_name, io) != 0) continue;
+            bool hookHas = false;
+            for (int h = 0; h < g_hook_count; h++) {
+                if (strcmp(sym_name, g_hook_entries[h].symbol) == 0) {
+                    hookHas = true;
+                    break;
+                }
+            }
+            if (hookHas) {
+                javacore_hooked_syms().insert(sym_name);
+            } else {
+                javacore_unhooked_syms().insert(sym_name);
+            }
+            break;
+        }
+    }
+    for (int h = 0; h < g_hook_count; h++) {
+        if (strcmp(sym_name, g_hook_entries[h].symbol) == 0) {
+            c->matched_hook = h;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void got_on_hit(const nextvm::gotpatch::RelocHit& hit, void* vctx) {
+    GotPatchCtx* c = static_cast<GotPatchCtx*>(vctx);
+    if (c->matched_hook < 0 || c->matched_hook >= g_hook_count) return;
+    const HookEntry& e = g_hook_entries[c->matched_hook];
+    void** got_addr = reinterpret_cast<void**>(hit.got_addr);
+    if (!patch_got_entry(got_addr, e.hook_func, e.original_func)) return;
+    ++c->applied_here;
+    if (hit.table == 0) {
+        ++c->applied_jmprel;
+    } else {
+        ++c->applied_rela_dyn;
+    }
+    if (c->applied_syms_n < 12) {
+        const std::size_t used = strlen(c->applied_syms);
+        if (c->applied_syms_n > 0 && used + 1 < (std::size_t)kAppliedSymsCap) {
+            strncat(c->applied_syms, ",", (std::size_t)kAppliedSymsCap - used - 1);
+        }
+        const std::size_t used2 = strlen(c->applied_syms);
+        strncat(c->applied_syms, e.symbol, (std::size_t)kAppliedSymsCap - used2 - 1);
+        ++c->applied_syms_n;
+    }
+    LOGD("Hooked %s in %s (%s)", e.symbol, c->lib_name,
+         hit.table == 0 ? "RELA" : "RELA.DYN");
+}
+
 /**
  * Process a single loaded shared object: find its GOT and patch entries.
  *
@@ -2018,7 +2115,7 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
     int applied_here = 0;  // 本库成功替换的 GOT 槽数（N2-C 观测用）
     // 诊断：本库实际打上的符号名（最多 12 个，超出截断）。用于回答
     // "trace 里看不到某次 open，是 hook 没打上还是被过滤掉了"。
-    char applied_syms[192] = {0};
+    char applied_syms[kAppliedSymsCap] = {0};
     int applied_syms_n = 0;
     // 诊断分项：.rela.plt 与 .rela.dyn 各打了多少槽
     int applied_jmprel = 0;
@@ -2127,115 +2224,25 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
         }
     }
 
-    // 两张重定位表共用同一套打槽逻辑：
+    // 两张重定位表共用同一套打槽逻辑（R2-6b：遍历已下沉到 core/got_patch）：
     //   .rela.plt（DT_JMPREL，JUMP_SLOT）—— PLT 跳转
     //   .rela.dyn（DT_RELA，GLOB_DAT）  —— 全局函数指针形式的外部调用
-    const ElfW(Rela)* rela_tables[2] = {rela_plt, rela_dyn};
-    const size_t rela_sizes[2] = {rela_plt_size, rela_dyn_size};
-    for (int tbl = 0; tbl < 2; ++tbl) {
-        const ElfW(Rela)* rela_table = rela_tables[tbl];
-        const size_t rela_size = rela_sizes[tbl];
-        if (!use_rela || rela_table == nullptr || rela_size == 0) continue;
-        // Process RELA entries (arm64, x86_64)
-        size_t count = rela_size / sizeof(ElfW(Rela));
-        for (size_t i = 0; i < count; i++) {
-            const ElfW(Rela)& entry = rela_table[i];
-            // .rela.dyn 只处理 GLOB_DAT（arm64=1025）：那是"全局函数指针"。
-            // RELATIVE/ABS64/COPY 等类型的 r_offset 未必是函数指针，误 patch 会让
-            // 后续调用跳到错误地址（实测 SIGSEGV，崩在 probe-runner 线程）。
-            // .rela.plt 全是 JUMP_SLOT，保持原行为不加类型判断。
 #if defined(__aarch64__)
-            const bool is_aarch64 = true;
+    const bool is_aarch64 = true;
 #else
-            const bool is_aarch64 = false;
+    const bool is_aarch64 = false;
 #endif
-            if (!nextvm::libfilter::should_patch_reloc(
-                    tbl, static_cast<unsigned>(entry.r_info & 0xffffffffULL), is_aarch64)) {
-                continue;
-            }
-            size_t sym_idx = ELF_R_SYM(entry.r_info);
-            if (sym_idx == 0) continue;
-
-            // Validate sym_idx access is safe
-            const ElfW(Sym)* sym_entry_ptr = &symtab[sym_idx];
-            if (!is_address_readable(sym_entry_ptr, sizeof(ElfW(Sym)))) continue;
-
-            uint32_t st_name = symtab[sym_idx].st_name;
-            const char* sym_name = strtab + st_name;
-            if (!is_address_readable(sym_name, 1)) continue;
-            if (sym_name[0] == '\0') continue;
-            // v87: single-symbol pass (CM libDexHelper.so mmap-only)
-            if (only_symbol != nullptr && strcmp(sym_name, only_symbol) != 0)
-                continue;
-            // 加载监视：libart/libdl 的"加载入口"这 1 个符号始终放行，
-            // 否则 hooked_android_dlopen_ext 永远接不到 System.loadLibrary 的加载完成事件。
-            const bool load_monitor =
-                g_load_monitor.load(std::memory_order_relaxed) &&
-                nextvm::libfilter::classify_load_monitor(lib_name, sym_name).allowed;
-            if (load_monitor) {
-                char mline[320];
-                snprintf(mline, sizeof(mline),
-                         "load monitor allow lib=%s sym=%s\n",
-                         lib_name != nullptr ? lib_name : "(null)", sym_name);
-                ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", mline);
-            }
-
-            // 受限模式（诊断全量 / G3 白名单）：只 patch 允许的符号
-            if (!load_monitor &&
-                (ns_open_diag_enabled() || ns_lib_allow_hit(lib_name)) &&
-                !ns_allow_symbol(sym_name))
-                continue;
-
-            // 深挖：libjavacore 的 PLT 里到底有哪些 I/O 符号，哪些没被我们 hook
-            if (lib_name != nullptr && strstr(lib_name, "libjavacore") != nullptr) {
-                static const char* const kIoSyms[] = {
-                    "open", "openat", "open64", "openat64", "__open_2", "__openat_2",
-                    "fopen", "fopen64", "stat", "stat64", "lstat", "statx",
-                    "access", "faccessat", "readlink", "readlinkat",
-                    "mkdir", "unlink", "rename", "opendir"};
-                for (const char* io : kIoSyms) {
-                    if (strcmp(sym_name, io) != 0) continue;
-                    bool hookHas = false;
-                    for (int h = 0; h < g_hook_count; h++) {
-                        if (strcmp(sym_name, g_hook_entries[h].symbol) == 0) {
-                            hookHas = true;
-                            break;
-                        }
-                    }
-                    if (hookHas) {
-                        javacore_hooked_syms().insert(sym_name);
-                    } else {
-                        javacore_unhooked_syms().insert(sym_name);
-                    }
-                    break;
-                }
-            }
-
-            // Check if this symbol is one we want to hook
-            for (int h = 0; h < g_hook_count; h++) {
-                if (strcmp(sym_name, g_hook_entries[h].symbol) == 0) {
-                    void** got_addr = reinterpret_cast<void**>(
-                        base_addr + entry.r_offset);
-                    if (patch_got_entry(got_addr, g_hook_entries[h].hook_func,
-                                       g_hook_entries[h].original_func)) {
-                        ++applied_here;
-                        if (tbl == 0) ++applied_jmprel; else ++applied_rela_dyn;
-                        if (applied_syms_n < 12) {
-                            if (applied_syms_n > 0) {
-                                strncat(applied_syms, ",",
-                                        sizeof(applied_syms) - strlen(applied_syms) - 1);
-                            }
-                            strncat(applied_syms, sym_name,
-                                    sizeof(applied_syms) - strlen(applied_syms) - 1);
-                            ++applied_syms_n;
-                        }
-                        LOGD("Hooked %s in %s (%s)", sym_name, lib_name,
-                             tbl == 0 ? "RELA" : "RELA.DYN");
-                    }
-                    break;
-                }
-            }
-        }
+    if (use_rela) {
+        GotPatchCtx gctx;
+        gctx.lib_name = lib_name;
+        gctx.only_symbol = only_symbol;
+        gctx.applied_syms = applied_syms;
+        nextvm::gotpatch::for_each_reloc(layout, base_addr, is_aarch64, got_readable,
+                                         got_want_sym, got_on_hit, &gctx);
+        applied_here = gctx.applied_here;
+        applied_jmprel = gctx.applied_jmprel;
+        applied_rela_dyn = gctx.applied_rela_dyn;
+        applied_syms_n = gctx.applied_syms_n;
     }
 
     if (!use_rela && rel_plt != nullptr && rel_plt_size > 0) {
