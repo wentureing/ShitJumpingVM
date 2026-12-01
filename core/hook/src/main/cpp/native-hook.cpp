@@ -29,6 +29,8 @@
 // 路径伪装纯逻辑（N1a 搬出）；本文件只保留绑定全局状态的薄转发
 #include "core/path_spoof.h"
 #include "core/diag_path.h"
+// 有界诊断记录缓冲（header-only，零堆分配）：v148 / FsRecord / JavaIo 三处共用机制
+#include "core/diag_ring.h"
 
 // 诊断 marker 合并数组容量（三张表之和的量级；超出会被截断，不影响正确性）
 constexpr int kDiagMarkerCapacity = 64;
@@ -1817,10 +1819,7 @@ struct V148Event {
     char host[128]; // getaddrinfo node only
 };
 static constexpr int kV148Cap = 512;
-static V148Event g_v148_events[kV148Cap];
-static std::atomic<int> g_v148_ready[kV148Cap];
-static std::atomic<int> g_v148_head{0};
-static std::atomic<int> g_v148_drained{0};
+static nextvm::diag::DropNewRing<V148Event, kV148Cap> g_v148_ring;
 
 static int64_t v148_wall_ms() {
     struct timespec ts;
@@ -1852,9 +1851,9 @@ static int hooked_connect(int sockfd, const struct sockaddr* addr,
             if (e == EINPROGRESS) {
                 return rc;
             }
-            int slot = g_v148_head.fetch_add(1);
-            if (slot < kV148Cap) {
-                V148Event& ev = g_v148_events[slot];
+            int slot = g_v148_ring.reserve();
+            if (slot >= 0) {
+                V148Event& ev = g_v148_ring.slot(slot);
                 ev.wall_ms = v148_wall_ms();
                 ev.kind = 0;
                 ev.err = e;
@@ -1875,7 +1874,7 @@ static int hooked_connect(int sockfd, const struct sockaddr* addr,
                     inet_ntop(AF_INET6, &in6->sin6_addr, ev.ip,
                               sizeof(ev.ip));
                 }
-                g_v148_ready[slot].store(1, std::memory_order_release);
+                g_v148_ring.publish(slot);
             }
         }
     }
@@ -1892,9 +1891,9 @@ static int hooked_getaddrinfo(const char* node, const char* service,
     if (rc != 0 &&
         g_spoofed_package_name ==
             "com.greenpoint.android.mc10086.activity") {
-        int slot = g_v148_head.fetch_add(1);
-        if (slot < kV148Cap) {
-            V148Event& ev = g_v148_events[slot];
+        int slot = g_v148_ring.reserve();
+        if (slot >= 0) {
+            V148Event& ev = g_v148_ring.slot(slot);
             ev.wall_ms = v148_wall_ms();
             ev.kind = 1;
             ev.err = rc;
@@ -1907,7 +1906,7 @@ static int hooked_getaddrinfo(const char* node, const char* service,
                 strncpy(ev.host, "(null)", sizeof(ev.host) - 1);
                 ev.host[sizeof(ev.host) - 1] = '\0';
             }
-            g_v148_ready[slot].store(1, std::memory_order_release);
+            g_v148_ring.publish(slot);
         }
     }
     return rc;
@@ -6951,18 +6950,18 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeDumpConnectProbe(
     JNIEnv* env, jobject thiz)
 {
     (void)thiz;
-    int head = g_v148_head.load(std::memory_order_acquire);
-    int upto = g_v148_drained.load(std::memory_order_acquire);
+    int head = g_v148_ring.head();
+    int upto = g_v148_ring.drained();
     if (head <= upto) {
         return nullptr;
     }
     std::string out;
     char line[320];
     for (int i = upto; i < head && i < kV148Cap; ++i) {
-        if (!g_v148_ready[i].load(std::memory_order_acquire)) {
+        if (!g_v148_ring.ready(i)) {
             continue;
         }
-        const V148Event& ev = g_v148_events[i];
+        const V148Event& ev = g_v148_ring.slot(i);
         if (ev.kind == 0) {
             snprintf(line, sizeof(line),
                      "v148 connect-fail wall_ms=%lld ip=%s port=%u "
@@ -6976,8 +6975,8 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeDumpConnectProbe(
         }
         out += line;
     }
-    g_v148_drained.store(head, std::memory_order_release);
-    if (head > kV148Cap) {
+    g_v148_ring.set_drained(head);
+    if (g_v148_ring.overflowed()) {
         char cap[64];
         snprintf(cap, sizeof(cap), "v148 CAPPED head=%d\n", head);
         out += cap;
