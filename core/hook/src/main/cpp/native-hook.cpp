@@ -707,9 +707,28 @@ static void ns_trace_libc_call(const char* fn, int dirfd, const char* path, int 
     syscall(SYS_close, f);
 }
 
+// 只有"可能被 patch"的库才值得触发一趟 pass。
+// 系统库/容器自身在 patch_library_got 里恒 skip，为它们触发 pass 只是白跑一次全量遍历
+// （实测 late_passes=21~44 而真正新增的库只有 2~3 个）。
+static bool should_request_pass_for(const char* dlopen_name) {
+    if (dlopen_name == nullptr || dlopen_name[0] == '\0') return false;  // dlopen(NULL)
+#ifndef NS_HOOK_SYSTEM_LIBS
+#define NS_HOOK_SYSTEM_LIBS 0
+#endif
+    const nextvm::libfilter::Verdict verdict =
+        nextvm::libfilter::classify_lib(dlopen_name, NS_HOOK_SYSTEM_LIBS != 0);
+    if (verdict.decision == nextvm::libfilter::Decision::kSkip) {
+        // 例外：加载监视名单（libart/libdl 的加载入口）必须继续，否则 M1/M2 永远打不上
+        return nextvm::libfilter::should_process_lib(
+            dlopen_name, verdict.decision, verdict.reason,
+            g_load_monitor.load(std::memory_order_relaxed), ns_open_diag_enabled(),
+            ns_lib_allow_hit(dlopen_name));
+    }
+    return true;
+}
+
 // libjavacore 的 PLT I/O 符号：我们 hook 到的 vs 没 hook 到的（一次写盘）
-static std::unordered_set<std::string>& javacore_hooked_syms() {
-    static std::unordered_set<std::string> s;
+static std::unordered_set<std::string>& javacore_hooked_syms() {    static std::unordered_set<std::string> s;
     return s;
 }
 static std::unordered_set<std::string>& javacore_unhooked_syms() {
@@ -1179,15 +1198,16 @@ static void* hooked_dlopen(const char* filename, int flags) {
                      filename != nullptr ? filename : "(null)", who);
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
         }
-        // 异步：只置 dirty + 唤醒专用线程（图形栈库跳过，其 patch 恒为 skip）
-        if (!is_graphics_load(filename)) {
-            request_patch_pass();
-        } else {
+        // 异步：只置 dirty + 唤醒专用线程。
+        // 图形栈与"注定 skip"的库不触发 pass —— 否则每次 dlopen 都白跑一趟全量遍历。
+        if (is_graphics_load(filename)) {
             char gline[256];
             snprintf(gline, sizeof(gline),
                      "load monitor skip graphics: %s\n",
                      filename != nullptr ? filename : "(null)");
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", gline);
+        } else if (should_request_pass_for(filename)) {
+            request_patch_pass();
         }
     }
     return handle;
@@ -1228,13 +1248,13 @@ static void* hooked_android_dlopen_ext(const char* filename, int flags,
                      filename != nullptr ? filename : "(null)", who);
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
         }
-        if (!is_graphics_load(filename)) {
-            request_patch_pass();
-        } else {
+        if (is_graphics_load(filename)) {
             char gline[256];
             snprintf(gline, sizeof(gline), "load monitor skip graphics: %s\n",
                      filename != nullptr ? filename : "(null)");
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", gline);
+        } else if (should_request_pass_for(filename)) {
+            request_patch_pass();
         }
     }
     return handle;
@@ -1270,13 +1290,13 @@ static void* hooked_loader_android_dlopen_ext(
                      filename != nullptr ? filename : "(null)", who);
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
         }
-        if (!is_graphics_load(filename)) {
-            request_patch_pass();
-        } else {
+        if (is_graphics_load(filename)) {
             char gline[256];
             snprintf(gline, sizeof(gline), "load monitor skip graphics: %s\n",
                      filename != nullptr ? filename : "(null)");
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", gline);
+        } else if (should_request_pass_for(filename)) {
+            request_patch_pass();
         }
     }
     return handle;
