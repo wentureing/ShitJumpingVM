@@ -146,6 +146,8 @@ struct NativeHookStats {
     std::atomic<int> slots_patched{0};            // GOT 槽替换总次数
     std::atomic<int> late_passes{0};
     std::atomic<int> late_libs_added{0};
+    // 去抖统计：到达时"已有未处理请求"的次数（只说明被合并，不代表丢请求）
+    std::atomic<int> patch_merged{0};
     std::atomic<int> spoof_calls{0};
     std::atomic<int> maps_lines{0};
     std::atomic<int> maps_hidden{0};
@@ -282,9 +284,17 @@ static std::atomic<uint64_t> g_patch_requests{0};   // 观测：hook 触发了�
 static std::atomic<uint64_t> g_patch_passes{0};     // 观测：线程实际执行了多少次
 
 /** hook 内调用：只置位 + 唤醒，成本恒定。 */
+// 去抖窗口：app 启动会连续 dlopen 数百个库，若一请求一趟 pass（每趟遍历 ~1.9 万库）
+// 实测 44 趟只新增 3 个库（93% 空跑）。等一小段把突发请求合并成一趟。
+constexpr int kPatchDebounceMs = 50;
+
 static void request_patch_pass() {
     g_patch_requests.fetch_add(1, std::memory_order_relaxed);
-    g_patch_dirty.store(true, std::memory_order_release);
+    // 已有未处理的请求：本请求被合并进同一趟 pass，不必重复唤醒
+    if (g_patch_dirty.exchange(true, std::memory_order_acq_rel)) {
+        g_native_stats.patch_merged.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     g_patch_req_cv.notify_one();
 }
 
@@ -2635,6 +2645,10 @@ static void patch_thread_main() {
             });
             if (!g_patch_dirty.exchange(false, std::memory_order_acq_rel)) continue;
         }
+        // 去抖：吸收突发请求（见 kPatchDebounceMs 的说明）。等待者不会漏 ——
+        // 本趟遍历的是"当前实时库集合"，且开跑前清 dirty；若之后再有请求会再触发一趟。
+        std::this_thread::sleep_for(std::chrono::milliseconds(kPatchDebounceMs));
+        g_patch_dirty.store(false, std::memory_order_release);
         const uint64_t n = g_patch_passes.fetch_add(1, std::memory_order_relaxed) + 1;
         patch_newly_loaded_libraries();
         // 每 20 次打一行，避免刷爆 hook-syms.log
@@ -2730,6 +2744,7 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeGetHookStats(
              "skipped_self=%d skipped_system=%d "
              "skipped_self_host=%d skipped_graphics=%d skipped_syslib=%d "
              "late_passes=%d late_libs=%d spoof=%d maps_lines=%d maps_hidden=%d "
+             "patch_merged=%d "
              "rules=%zu diag_no_xlat=%llu patch_req=%llu patch_pass=%llu",
              g_native_stats.libs_scanned.load(),
              g_native_stats.libs_patched.load(),
@@ -2745,6 +2760,7 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeGetHookStats(
              g_native_stats.spoof_calls.load(),
              g_native_stats.maps_lines.load(),
              g_native_stats.maps_hidden.load(),
+             g_native_stats.patch_merged.load(),
              g_path_redirects.size(),
              static_cast<unsigned long long>(g_diag_no_xlat.load()),
              static_cast<unsigned long long>(g_patch_requests.load()),
