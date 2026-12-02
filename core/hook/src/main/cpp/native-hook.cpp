@@ -285,8 +285,11 @@ static std::atomic<uint64_t> g_patch_passes{0};     // 观测：线程实际执�
 
 /** hook 内调用：只置位 + 唤醒，成本恒定。 */
 // 去抖窗口：app 启动会连续 dlopen 数百个库，若一请求一趟 pass（每趟遍历 ~1.9 万库）
-// 实测 44 趟只新增 3 个库（93% 空跑）。等一小段把突发请求合并成一趟。
-constexpr int kPatchDebounceMs = 50;
+// 实测 44 趟只新增 3 个库（93% 空跑）。
+// 固定 50ms 窗口只能合并"同一瞬间"的请求（实测 merged=4、仍有 20/22 空跑），
+// 所以改成"安静窗口"：等到连续 kPatchQuietMs 没有新请求再开跑，总等待不超过 kPatchMaxWaitMs。
+constexpr int kPatchQuietMs = 50;
+constexpr int kPatchMaxWaitMs = 300;
 
 static void request_patch_pass() {
     g_patch_requests.fetch_add(1, std::memory_order_relaxed);
@@ -2645,10 +2648,25 @@ static void patch_thread_main() {
             });
             if (!g_patch_dirty.exchange(false, std::memory_order_acq_rel)) continue;
         }
-        // 去抖：吸收突发请求（见 kPatchDebounceMs 的说明）。等待者不会漏 ——
-        // 本趟遍历的是"当前实时库集合"，且开跑前清 dirty；若之后再有请求会再触发一趟。
-        std::this_thread::sleep_for(std::chrono::milliseconds(kPatchDebounceMs));
-        g_patch_dirty.store(false, std::memory_order_release);
+        // 去抖：等到"连续 kPatchQuietMs 无新请求"再开跑，总等待不超过 kPatchMaxWaitMs。
+        // 这样 app 启动期间成百上千次 dlopen 会被合并成少数几趟 pass。
+        {
+            const auto start = std::chrono::steady_clock::now();
+            int quiet_ms = 0;
+            while (quiet_ms < kPatchQuietMs) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                if (g_patch_dirty.exchange(false, std::memory_order_acq_rel)) {
+                    quiet_ms = 0;  // 又有新请求：重新计时
+                } else {
+                    quiet_ms += 10;
+                }
+                const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        std::chrono::steady_clock::now() - start)
+                                        .count();
+                if (waited >= kPatchMaxWaitMs) break;
+            }
+            g_patch_dirty.store(false, std::memory_order_release);
+        }
         const uint64_t n = g_patch_passes.fetch_add(1, std::memory_order_relaxed) + 1;
         patch_newly_loaded_libraries();
         // 每 20 次打一行，避免刷爆 hook-syms.log
