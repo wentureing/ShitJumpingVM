@@ -2656,6 +2656,12 @@ static void start_patch_thread_once() {
                        "patch async thread started\n");
 }
 
+// ==================== Java 层 open/access 环形缓冲 ====================
+// 类型与声明在 state.h（N-1 搬出）；锁由调用方持有。
+// 必须定义在 extern "C" 之外：C++ 类型（模板/互斥量）不能有 C language linkage。
+nextvm::diag::OverwriteRing<JavaIoRecord, JAVA_IO_RECENT_CAP> g_java_io_recent_ring;
+std::mutex g_java_io_recent_mu;
+
 // ==================== JNI Bridge ====================
 
 extern "C" {
@@ -7325,11 +7331,6 @@ static void java_io_throw_errno(JNIEnv* env, const char* functionName, int err,
     LOGI("java_io_throw_errno: ErrnoException unavailable (errno=%d path=%s)",
          err, path == nullptr ? "" : path);
 }
-
-// ==================== Java 层 open/access 环形缓冲 ====================
-// 类型与声明在 state.h（N-1 搬出）；锁由调用方持有
-nextvm::diag::OverwriteRing<JavaIoRecord, JAVA_IO_RECENT_CAP> g_java_io_recent_ring;
-std::mutex g_java_io_recent_mu;
 
 static void java_io_record(const char* op, const char* path, int err, int flags) {
     std::lock_guard<std::mutex> guard(g_java_io_recent_mu);
