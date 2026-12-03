@@ -35,6 +35,12 @@ object DiagFiles {
     fun v145IntentProbe(): String = "v145-intent-probe.log"
     fun v148ConnectProbe(): String = "v148-connect-probe.log"
 
+    /**
+     * PathPolicy 的路径欺骗决策（每 pkg×kind 一次）。
+     * PATH 由 `core:model` 自行拼接（model 不依赖 common），本函数只用于契约登记。
+     */
+    fun v144SpoofDecision(): String = "v144-spoof-decision.log"
+
     /** `v155-init` / `v156-load` / `v155-click` 这类过滤结果。 */
     fun filtered(prefix: String): String = "$prefix-filtered.log"
 
@@ -72,7 +78,7 @@ object DiagFiles {
         "webviewwarm-", "webviewwatch-", "stateprobe-", "dexmem-",
         "shortcut-probe-", "memdex-",
         "v139-probe.log", "v144-intent-probe.log", "v145-intent-probe.log",
-        "v148-connect-probe.log", "-filtered.log", "-1.trace",
+        "v148-connect-probe.log", "v144-spoof-decision.log", "-filtered.log", "-1.trace",
     )
 
     /** 扫 `<filesDir>` 下所有诊断文件（按名字排序）。 */

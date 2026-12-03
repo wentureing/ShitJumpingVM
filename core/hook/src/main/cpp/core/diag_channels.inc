@@ -25,6 +25,7 @@ static const char* const kDiagMarkersKotlinOnly[] = {
     "v144-intent-probe.log",
     "v145-intent-probe.log",
     "v148-connect-probe.log",
+    "v144-spoof-decision.log",
     "-filtered.log",
     "-1.trace",
 };

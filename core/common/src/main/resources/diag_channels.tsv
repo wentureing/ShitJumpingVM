@@ -36,6 +36,7 @@ kotlin	v139-probe.log	VirtualEngine 类加载探针
 kotlin	v144-intent-probe.log	LoginProbes / ActivityManagerProxy
 kotlin	v145-intent-probe.log	LoginProbes / ActivityManagerProxy
 kotlin	v148-connect-probe.log	NativeHookBridge connect ring
+kotlin	v144-spoof-decision.log	PathPolicy 路径欺骗决策（每 pkg×kind 一次）
 kotlin	-filtered.log	InitTrace / LoginProbes 过滤结果
 kotlin	-1.trace	API trace 原始文件
 
