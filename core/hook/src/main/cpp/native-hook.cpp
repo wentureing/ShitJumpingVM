@@ -4349,21 +4349,23 @@ long sc_install_filter_ex_v92(bool notif, bool with_signals = true,
     (void)notif; (void)with_signals; (void)tsync;
     return -1;
 #else
-    const unsigned s_kill = with_signals ? 129 : 0x3FFFF210u;
-    const unsigned s_tkill = with_signals ? 130 : 0x3FFFF211u;
-    const unsigned s_tgkill = with_signals ? 131 : 0x3FFFF212u;
-    const unsigned s_sigaction = with_signals ? 134 : 0x3FFFF213u;
-    const unsigned s_sigprocmask = with_signals ? 135 : 0x3FFFF214u;
-    const unsigned s_tgsigqueue = with_signals ? 297 : 0x3FFFF215u;
-    const unsigned s_pidfd = with_signals ? 424 : 0x3FFFF216u;
-    const unsigned s_sigreturn = (notif && with_signals) ? 139 : 0x3FFFF217u;
-    const unsigned t_openat = (g_sc_trap_mask & 0x01) ? __NR_openat : 0x3FFFF200u;
-    const unsigned t_openat2 = (g_sc_trap_mask & 0x02) ? __NR_openat2 : 0x3FFFF201u;
-    const unsigned t_readlinkat = (g_sc_trap_mask & 0x04) ? __NR_readlinkat : 0x3FFFF202u;
-    const unsigned t_faccessat = (g_sc_trap_mask & 0x08) ? __NR_faccessat : 0x3FFFF203u;
-    const unsigned t_faccessat2 = (g_sc_trap_mask & 0x10) ? __NR_faccessat2 : 0x3FFFF204u;
-    const unsigned t_newfstatat = (g_sc_trap_mask & 0x20) ? __NR_newfstatat : 0x3FFFF205u;
-    const unsigned t_unlinkat = (g_sc_trap_mask & 0x40) ? __NR_unlinkat : 0x3FFFF206u;
+    // 哨兵值（"永不命中"的 nr）四版统一为 0x3FFFFFxx：aarch64 最大 syscall 号约 452，
+    // 0x3FFFFF00 = 1073741568 远大于它。v92 原用 0x3FFFF2xx，无语义差异，2026-12-03 统一。
+    const unsigned s_kill = with_signals ? 129 : 0x3FFFFF10u;
+    const unsigned s_tkill = with_signals ? 130 : 0x3FFFFF11u;
+    const unsigned s_tgkill = with_signals ? 131 : 0x3FFFFF12u;
+    const unsigned s_sigaction = with_signals ? 134 : 0x3FFFFF13u;
+    const unsigned s_sigprocmask = with_signals ? 135 : 0x3FFFFF14u;
+    const unsigned s_tgsigqueue = with_signals ? 297 : 0x3FFFFF15u;
+    const unsigned s_pidfd = with_signals ? 424 : 0x3FFFFF16u;
+    const unsigned s_sigreturn = (notif && with_signals) ? 139 : 0x3FFFFF17u;
+    const unsigned t_openat = (g_sc_trap_mask & 0x01) ? __NR_openat : 0x3FFFFF00u;
+    const unsigned t_openat2 = (g_sc_trap_mask & 0x02) ? __NR_openat2 : 0x3FFFFF01u;
+    const unsigned t_readlinkat = (g_sc_trap_mask & 0x04) ? __NR_readlinkat : 0x3FFFFF02u;
+    const unsigned t_faccessat = (g_sc_trap_mask & 0x08) ? __NR_faccessat : 0x3FFFFF03u;
+    const unsigned t_faccessat2 = (g_sc_trap_mask & 0x10) ? __NR_faccessat2 : 0x3FFFFF04u;
+    const unsigned t_newfstatat = (g_sc_trap_mask & 0x20) ? __NR_newfstatat : 0x3FFFFF05u;
+    const unsigned t_unlinkat = (g_sc_trap_mask & 0x40) ? __NR_unlinkat : 0x3FFFFF06u;
     const unsigned t_pread64 = __NR_pread64;
     const unsigned t_mmap = __NR_mmap;
     const unsigned t_mprotect = __NR_mprotect;
