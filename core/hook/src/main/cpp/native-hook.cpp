@@ -35,6 +35,8 @@
 #include "core/got_patch.h"
 // /proc spoof 纯逻辑（路径判定 / status-stat-maps 文本变换），host 可测
 #include "core/proc_spoof.h"
+// 跨 TU 共享的类型与状态（N-1）；定义仍在本文件，声明在 state.h
+#include "state.h"
 
 // 诊断 marker 合并数组容量（三张表之和的量级；超出会被截断，不影响正确性）
 constexpr int kDiagMarkerCapacity = 64;
@@ -131,28 +133,8 @@ static std::unordered_map<std::string, std::string> g_property_spoofs;
 static std::unordered_set<std::string> g_hidden_paths;
 
 // ==================== 关键过程统计（插桩） ====================
-// 只做原子计数：热路径不写日志，取值走 JNI（nativeGetHookStats）→ DebugTrace。
-// 说明见 docs/架构/架构-native模块关系与技术路线.md §3。
-struct NativeHookStats {
-    std::atomic<int> libs_scanned{0};
-    std::atomic<int> libs_patched{0};
-    std::atomic<int> libs_skipped_self{0};
-    std::atomic<int> libs_skipped_system{0};
-    // N2-B：patch_library_got 层的过滤命中（此前完全看不到）
-    std::atomic<int> libs_skipped_self_host{0};   // 宿主包名下的库（com.nextvm.app）
-    std::atomic<int> libs_skipped_graphics{0};    // 图形栈（六条关键词）
-    std::atomic<int> libs_skipped_syslib{0};      // 其余系统库（NS_HOOK_SYSTEM_LIBS=0）
-    std::atomic<int> libs_applied{0};             // 真正成功替换过至少一个 GOT 槽的库数
-    std::atomic<int> slots_patched{0};            // GOT 槽替换总次数
-    std::atomic<int> late_passes{0};
-    std::atomic<int> late_libs_added{0};
-    // 去抖统计：到达时"已有未处理请求"的次数（只说明被合并，不代表丢请求）
-    std::atomic<int> patch_merged{0};
-    std::atomic<int> spoof_calls{0};
-    std::atomic<int> maps_lines{0};
-    std::atomic<int> maps_hidden{0};
-};
-static NativeHookStats g_native_stats;
+// 类型 NativeHookStats 与 g_native_stats 的声明在 state.h（N-1 搬出）
+NativeHookStats g_native_stats;
 
 // /proc/self spoofing
 static int g_spoofed_pid = -1;
@@ -1504,43 +1486,15 @@ static pid_t hooked_fork() {
     return r;
 }
 
-/* ===== 文件系统 hook 观测设施（不依赖 logcat：guest 的 native 日志会被设备吞） =====
- * total/translated/fail 三类计数；环形缓冲只在「命中翻译」或「失败」时记录；
- * LOGD 限流前 24 条，其余只计数。
- */
-struct FsOpStats {
-    std::atomic<int> total{0};
-    std::atomic<int> translated{0};
-    std::atomic<int> fail{0};
+/* ===== 文件系统 hook 观测设施（类型与状态声明在 state.h，N-1 搬出） ===== */
+FsOpStats g_fs_mkdir_stats;
+FsOpStats g_fs_opendir_stats;
+FsOpStats g_fs_unlink_stats;
+FsOpStats g_fs_rename_stats;
+std::atomic<int> g_fs_logs{0};
 
-    // std::atomic 不可拷贝/不可赋值 -> 显式删除，避免误用 = 构造新对象来"重置"
-    FsOpStats() = default;
-    FsOpStats(const FsOpStats&) = delete;
-    FsOpStats& operator=(const FsOpStats&) = delete;
-
-    void reset() {
-        total.store(0);
-        translated.store(0);
-        fail.store(0);
-    }
-};
-
-static FsOpStats g_fs_mkdir_stats;
-static FsOpStats g_fs_opendir_stats;
-static FsOpStats g_fs_unlink_stats;
-static FsOpStats g_fs_rename_stats;
-static std::atomic<int> g_fs_logs{0};
-
-static constexpr int FS_RECENT_CAP = 32;
-struct FsRecord {
-    char op[12];
-    char from[192];
-    char to[192];
-    int err;
-};
-// 取模覆盖环（机制在 core/diag_ring.h）；g_fs_recent_mu 仍由调用方持有，模板不加锁
-static nextvm::diag::OverwriteRing<FsRecord, FS_RECENT_CAP> g_fs_recent_ring;
-static std::mutex g_fs_recent_mu;
+nextvm::diag::OverwriteRing<FsRecord, FS_RECENT_CAP> g_fs_recent_ring;
+std::mutex g_fs_recent_mu;
 
 static void fs_record(const char* op, const char* from, const char* to, int err) {
     std::lock_guard<std::mutex> guard(g_fs_recent_mu);
@@ -1761,16 +1715,8 @@ static bool is_address_readable(const void* addr, size_t len) {
 // Recorded data is infrastructure only: endpoint IP/port, errno/EAI code,
 // wall-clock ms. No hostnames beyond the DNS query name, no URLs, no
 // request or response content.
-struct V148Event {
-    int64_t wall_ms;
-    int32_t kind;  // 0 = connect failed, 1 = getaddrinfo failed
-    int32_t err;   // errno (connect) or EAI code (getaddrinfo)
-    uint16_t port; // connect only
-    char ip[64];
-    char host[128]; // getaddrinfo node only
-};
-static constexpr int kV148Cap = 512;
-static nextvm::diag::DropNewRing<V148Event, kV148Cap> g_v148_ring;
+// v148 事件类型与环形缓冲的声明在 state.h（N-1 搬出）
+nextvm::diag::DropNewRing<V148Event, kV148Cap> g_v148_ring;
 
 static int64_t v148_wall_ms() {
     struct timespec ts;
@@ -7380,19 +7326,10 @@ static void java_io_throw_errno(JNIEnv* env, const char* functionName, int err,
          err, path == nullptr ? "" : path);
 }
 
-// ==================== v148：最近 open/access 环形缓冲（调试工具） ====================
-// 只记录「失败」或「发生路径翻译」的调用，避免正常路径刷屏。
-struct JavaIoRecord {
-    char path[192];
-    char op[8];
-    int err;    // 0 = 成功
-    int flags;
-};
-
-static constexpr int JAVA_IO_RECENT_CAP = 32;
-// 取模覆盖环（机制在 core/diag_ring.h）；g_java_io_recent_mu 仍由调用方持有，模板不加锁
-static nextvm::diag::OverwriteRing<JavaIoRecord, JAVA_IO_RECENT_CAP> g_java_io_recent_ring;
-static std::mutex g_java_io_recent_mu;
+// ==================== Java 层 open/access 环形缓冲 ====================
+// 类型与声明在 state.h（N-1 搬出）；锁由调用方持有
+nextvm::diag::OverwriteRing<JavaIoRecord, JAVA_IO_RECENT_CAP> g_java_io_recent_ring;
+std::mutex g_java_io_recent_mu;
 
 static void java_io_record(const char* op, const char* path, int err, int flags) {
     std::lock_guard<std::mutex> guard(g_java_io_recent_mu);
