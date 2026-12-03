@@ -4001,6 +4001,54 @@ unsigned g_sc_trap_mask = 0x7F;
 // kernel with the handler never running — this both caused false
 // deaths and made the real killer invisible. USER_NOTIF generates
 // no signal at all: a supervisor thread answers each call.
+// 安装已构造好的 seccomp 程序（四个 sc_install_filter_ex* 共用）。
+// ver 只用于日志区分版本：NULL/"" = 旧格式（v72），"v89"/"v91"/"v92" = 带版本标签。
+// 返回：notif 模式 → listener fd（>=0）或 -1；trap 模式 → 0 或 -1。
+static long sc_install_prog(const struct sock_filter* f, size_t n,
+                            bool notif, bool tsync, const char* ver) {
+    char paren[16] = "";   // " (v89)"
+    char inline_sfx[16] = "";  // "v89, "
+    if (ver != nullptr && ver[0] != '\0') {
+        snprintf(paren, sizeof(paren), " (%s)", ver);
+        snprintf(inline_sfx, sizeof(inline_sfx), "%s, ", ver);
+    }
+
+    struct sock_fprog prog;
+    prog.len = static_cast<unsigned short>(n);
+    prog.filter = const_cast<struct sock_filter*>(f);
+
+    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+    if (notif) {
+        unsigned flags = SECCOMP_FILTER_FLAG_NEW_LISTENER;
+        if (tsync) flags |= SECCOMP_FILTER_FLAG_TSYNC;
+        long fd = syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER, flags, &prog);
+        if (fd >= 0) {
+            LOGI("seccomp-diag: USER_NOTIF filter installed%s, listener=%ld flags=0x%x",
+                 paren, fd, flags);
+            return fd;
+        }
+        LOGE("seccomp-diag: USER_NOTIF install FAILED%s (errno=%d flags=0x%x)",
+             paren, errno, flags);
+        return -1;
+    }
+    long rc = syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER,
+                      SECCOMP_FILTER_FLAG_TSYNC, &prog);
+    if (rc == 0) {
+        LOGI("seccomp-diag: filter installed (%sTSYNC)", inline_sfx);
+        return 0;
+    }
+    int e1 = errno;
+    rc = prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog);
+    if (rc == 0) {
+        LOGI("seccomp-diag: filter installed (%sprctl, single thread + inheritors)",
+             inline_sfx);
+        return 0;
+    }
+    LOGE("seccomp-diag: filter install FAILED%s (seccomp errno=%d, prctl errno=%d)",
+         paren, e1, errno);
+    return -1;
+}
+
 long sc_install_filter_ex(bool notif, bool with_signals = true,
                           bool tsync = true) {
 #if !defined(__aarch64__)
@@ -4068,40 +4116,7 @@ long sc_install_filter_ex(bool notif, bool with_signals = true,
         BPF_STMT(BPF_RET | BPF_K, kOutcome),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
     };
-    struct sock_fprog prog;
-    prog.len = static_cast<unsigned short>(sizeof(f) / sizeof(f[0]));
-    prog.filter = f;
-
-    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-    if (notif) {
-        unsigned flags = SECCOMP_FILTER_FLAG_NEW_LISTENER;
-        if (tsync) flags |= SECCOMP_FILTER_FLAG_TSYNC;
-        long fd = syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER,
-                          flags, &prog);
-        if (fd >= 0) {
-            LOGI("seccomp-diag: USER_NOTIF filter installed, listener=%ld flags=0x%x",
-                 fd, flags);
-            return fd;
-        }
-        LOGE("seccomp-diag: USER_NOTIF install FAILED (errno=%d flags=0x%x)",
-             errno, flags);
-        return -1;
-    }
-    long rc = syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER,
-                      SECCOMP_FILTER_FLAG_TSYNC, &prog);
-    if (rc == 0) {
-        LOGI("seccomp-diag: filter installed (TSYNC)");
-        return 0;
-    }
-    int e1 = errno;
-    rc = prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog);
-    if (rc == 0) {
-        LOGI("seccomp-diag: filter installed (prctl, single thread + inheritors)");
-        return 0;
-    }
-    LOGE("seccomp-diag: filter install FAILED (seccomp errno=%d, prctl errno=%d)",
-         e1, errno);
-    return -1;
+    return sc_install_prog(f, sizeof(f) / sizeof(f[0]), notif, tsync, nullptr);
 #endif
 }
 
@@ -4214,40 +4229,7 @@ long sc_install_filter_ex_v89(bool notif, bool with_signals = true,
         BPF_STMT(BPF_RET | BPF_K, kOutcome),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
     };
-    struct sock_fprog prog;
-    prog.len = static_cast<unsigned short>(sizeof(f) / sizeof(f[0]));
-    prog.filter = f;
-
-    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-    if (notif) {
-        unsigned flags = SECCOMP_FILTER_FLAG_NEW_LISTENER;
-        if (tsync) flags |= SECCOMP_FILTER_FLAG_TSYNC;
-        long fd = syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER,
-                          flags, &prog);
-        if (fd >= 0) {
-            LOGI("seccomp-diag: USER_NOTIF filter installed (v89), listener=%ld flags=0x%x",
-                 fd, flags);
-            return fd;
-        }
-        LOGE("seccomp-diag: USER_NOTIF install FAILED (v89) (errno=%d flags=0x%x)",
-             errno, flags);
-        return -1;
-    }
-    long rc = syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER,
-                      SECCOMP_FILTER_FLAG_TSYNC, &prog);
-    if (rc == 0) {
-        LOGI("seccomp-diag: filter installed (v89, TSYNC)");
-        return 0;
-    }
-    int e1 = errno;
-    rc = prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog);
-    if (rc == 0) {
-        LOGI("seccomp-diag: filter installed (v89, prctl, single thread + inheritors)");
-        return 0;
-    }
-    LOGE("seccomp-diag: filter install FAILED (v89) (seccomp errno=%d, prctl errno=%d)",
-         e1, errno);
-    return -1;
+    return sc_install_prog(f, sizeof(f) / sizeof(f[0]), notif, tsync, "v89");
 #endif
 }
 // v91 (diagnostic only, launch117): USER_NOTIF filter variant that
@@ -4356,40 +4338,7 @@ long sc_install_filter_ex_v91(bool notif, bool with_signals = true,
         BPF_STMT(BPF_RET | BPF_K, kOutcome),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
     };
-    struct sock_fprog prog;
-    prog.len = static_cast<unsigned short>(sizeof(f) / sizeof(f[0]));
-    prog.filter = f;
-
-    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-    if (notif) {
-        unsigned flags = SECCOMP_FILTER_FLAG_NEW_LISTENER;
-        if (tsync) flags |= SECCOMP_FILTER_FLAG_TSYNC;
-        long fd = syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER,
-                          flags, &prog);
-        if (fd >= 0) {
-            LOGI("seccomp-diag: USER_NOTIF filter installed (v91), listener=%ld flags=0x%x",
-                 fd, flags);
-            return fd;
-        }
-        LOGE("seccomp-diag: USER_NOTIF install FAILED (v91) (errno=%d flags=0x%x)",
-             errno, flags);
-        return -1;
-    }
-    long rc = syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER,
-                      SECCOMP_FILTER_FLAG_TSYNC, &prog);
-    if (rc == 0) {
-        LOGI("seccomp-diag: filter installed (v91, TSYNC)");
-        return 0;
-    }
-    int e1 = errno;
-    rc = prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog);
-    if (rc == 0) {
-        LOGI("seccomp-diag: filter installed (v91, prctl, single thread + inheritors)");
-        return 0;
-    }
-    LOGE("seccomp-diag: filter install FAILED (v91) (seccomp errno=%d, prctl errno=%d)",
-         e1, errno);
-    return -1;
+    return sc_install_prog(f, sizeof(f) / sizeof(f[0]), notif, tsync, "v91");
 #endif
 }
 
@@ -4472,35 +4421,7 @@ long sc_install_filter_ex_v92(bool notif, bool with_signals = true,
         BPF_STMT(BPF_RET | BPF_K, kOutcome),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
     };
-    struct sock_fprog prog;
-    prog.len = static_cast<unsigned short>(sizeof(f) / sizeof(f[0]));
-    prog.filter = f;
-    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-    if (notif) {
-        unsigned flags = SECCOMP_FILTER_FLAG_NEW_LISTENER;
-        if (tsync) flags |= SECCOMP_FILTER_FLAG_TSYNC;
-        long fd = syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER, flags, &prog);
-        if (fd >= 0) {
-            LOGI("seccomp-diag: USER_NOTIF filter installed (v92), listener=%ld flags=0x%x", fd, flags);
-            return fd;
-        }
-        LOGE("seccomp-diag: USER_NOTIF install FAILED (v92) (errno=%d flags=0x%x)", errno, flags);
-        return -1;
-    }
-    long rc = syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER,
-                      SECCOMP_FILTER_FLAG_TSYNC, &prog);
-    if (rc == 0) {
-        LOGI("seccomp-diag: filter installed (v92, TSYNC)");
-        return 0;
-    }
-    int e1 = errno;
-    rc = prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog);
-    if (rc == 0) {
-        LOGI("seccomp-diag: filter installed (v92, prctl, single thread + inheritors)");
-        return 0;
-    }
-    LOGE("seccomp-diag: filter install FAILED (v92) (seccomp errno=%d, prctl errno=%d)", e1, errno);
-    return -1;
+    return sc_install_prog(f, sizeof(f) / sizeof(f[0]), notif, tsync, "v92");
 #endif
 }
 // used inside the SIGSYS handler (no allocation, no libc calls).
