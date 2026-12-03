@@ -60,6 +60,8 @@ public:
     }
 
 private:
+    // cppcheck-suppress uninitMemberVar
+    // slots_ 故意不初始化：读者只读 ready_[i] 已发布的槽（见 publish/drain）。
     T slots_[Cap];
     std::atomic<int> ready_[Cap];
     std::atomic<int> head_{0};
@@ -101,6 +103,9 @@ public:
     }
 
 private:
+    // cppcheck-suppress uninitMemberVar
+    // slots_ 故意不初始化：读者由 seq_（Overwrite）或 ready（DropNew）门控，
+    // 未发布的槽永远不会被读，清零只是纯开销。
     T slots_[Cap];
     std::atomic<int> seq_{0};
 };

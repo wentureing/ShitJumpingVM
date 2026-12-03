@@ -1758,15 +1758,15 @@ static int hooked_connect(int sockfd, const struct sockaddr* addr,
                 ev.ip[0] = '\0';
                 ev.host[0] = '\0';
                 if (addr->sa_family == AF_INET &&
-                    addrlen >= (socklen_t)sizeof(struct sockaddr_in)) {
+                    addrlen >= static_cast<socklen_t>(sizeof(struct sockaddr_in))) {
                     const struct sockaddr_in* in =
-                        (const struct sockaddr_in*)addr;
+                        reinterpret_cast<const struct sockaddr_in*>(addr);
                     ev.port = ntohs(in->sin_port);
                     inet_ntop(AF_INET, &in->sin_addr, ev.ip, sizeof(ev.ip));
                 } else if (addr->sa_family == AF_INET6 &&
-                           addrlen >= (socklen_t)sizeof(struct sockaddr_in6)) {
+                           addrlen >= static_cast<socklen_t>(sizeof(struct sockaddr_in6))) {
                     const struct sockaddr_in6* in6 =
-                        (const struct sockaddr_in6*)addr;
+                        reinterpret_cast<const struct sockaddr_in6*>(addr);
                     ev.port = ntohs(in6->sin6_port);
                     inet_ntop(AF_INET6, &in6->sin6_addr, ev.ip,
                               sizeof(ev.ip));
