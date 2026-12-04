@@ -709,6 +709,37 @@ static bool should_request_pass_for(const char* dlopen_name) {
     return true;
 }
 
+// v150-步骤0：验证 bionic 的 dlinfo(RTLD_DI_LINKMAP) 能否直接给出库的加载基址。
+// 只观测、不改逻辑；只记录 app 库（/data/app、/virtual、libprobe），避免刷屏。
+// 判据：base 与 dl_iterate_phdr 的 dlpi_addr 一致（同一库在 hook-syms.log 里能对上）。
+#ifndef RTLD_DI_LINKMAP
+#define RTLD_DI_LINKMAP 2
+#endif
+static void ns_write_diag_line(const char* file, const char* line);
+static std::atomic<int> g_dlinfo_probe{0};
+
+static void diag_probe_dlinfo(void* handle, const char* filename) {
+    if (handle == nullptr || filename == nullptr) return;
+    const bool interesting = strstr(filename, "/data/app/") != nullptr ||
+                             strstr(filename, "/virtual/") != nullptr ||
+                             strstr(filename, "libprobe") != nullptr;
+    if (!interesting) return;
+    if (g_dlinfo_probe.fetch_add(1, std::memory_order_relaxed) >= 24) return;
+
+    struct link_map* lm = nullptr;
+    char line[512];
+    if (dlinfo(handle, RTLD_DI_LINKMAP, static_cast<void*>(&lm)) == 0 && lm != nullptr) {
+        snprintf(line, sizeof(line), "dlinfo-probe ok file=%s base=0x%llx name=%s\n",
+                 filename,
+                 static_cast<unsigned long long>(
+                     reinterpret_cast<uintptr_t>(lm->l_addr)),
+                 lm->l_name != nullptr ? lm->l_name : "(null)");
+    } else {
+        snprintf(line, sizeof(line), "dlinfo-probe FAILED file=%s errno=%d\n", filename, errno);
+    }
+    ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
+}
+
 // libjavacore 的 PLT I/O 符号：我们 hook 到的 vs 没 hook 到的（一次写盘）
 static std::unordered_set<std::string>& javacore_hooked_syms() {    static std::unordered_set<std::string> s;
     return s;
@@ -1171,6 +1202,7 @@ static void* hooked_dlopen(const char* filename, int flags) {
              filename != nullptr ? filename : "(null)", handle);
     }
     if (handle != nullptr) {
+        diag_probe_dlinfo(handle, filename);   // v150-步骤0：验证 dlinfo 可用性
         if (g_load_monitor.load(std::memory_order_relaxed)) {
             char line[384];
             char who[96] = "?";
@@ -1220,6 +1252,7 @@ static void* hooked_android_dlopen_ext(const char* filename, int flags,
              filename != nullptr ? filename : "(null)", handle);
     }
     if (handle != nullptr) {
+        diag_probe_dlinfo(handle, filename);   // v150-步骤0：验证 dlinfo 可用性
         // 观测：这次加载是否经由我们 patch 的加载入口被接住（M1/M2 生效的直接证据）
         if (g_load_monitor.load(std::memory_order_relaxed)) {
             char line[384];
@@ -1261,6 +1294,7 @@ static void* hooked_loader_android_dlopen_ext(
     }
     void* handle = real_loader_android_dlopen_ext(filename, flags, extinfo, caller_addr);
     if (handle != nullptr) {
+        diag_probe_dlinfo(handle, filename);   // v150-步骤0：验证 dlinfo 可用性
         if (g_load_monitor.load(std::memory_order_relaxed)) {
             char line[384];
             char who[96] = "?";
