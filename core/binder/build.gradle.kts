@@ -19,6 +19,7 @@ android {
 dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:common"))
+    implementation(project(":core:apk"))
     implementation(project(":core:hook"))
     implementation(project(":core:sandbox"))
     implementation(project(":core:services"))

@@ -7,7 +7,10 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.ApplicationInfo
 import android.content.pm.ActivityInfo
+import android.content.pm.ProviderInfo
+import android.content.pm.ServiceInfo
 import android.content.pm.ResolveInfo
+import com.nextvm.core.apk.ApkManifestExtractor
 import com.nextvm.core.binder.VirtualCallerResolver
 import com.nextvm.core.model.GmsServiceRouter
 import com.nextvm.core.model.VirtualApp
@@ -522,190 +525,104 @@ class PackageManagerProxy(
      * This bypasses PackageParser2 which triggers AconfigFlags static init
      * that crashes on devices missing /vendor/etc/aconfig_flags.pb.
      */
+    /**
+     * 从 APK 重建 [PackageInfo] 并缓存。
+     *
+     * 解析交给 `core:apk` 的 [ApkManifestExtractor]（与 UI 列表用同一份实现）；
+     * 这里只做 PM 侧的事：构造 Android 对象、补签名、写缓存。
+     *
+     * 上游实现；2026-09-26（7247831）起没有调用者（改走 VirtualPackageManagerService）。
+     * 保留作为「从 APK 重建 packageInfo」的兜底路径 —— 它填的字段比
+     * fillLegacySignatures 宽（activities/services/providers/permissions/version*）。
+     */
     private fun parseApkDirect(app: VirtualApp) {
         try {
-            val am = android.content.res.AssetManager::class.java.getDeclaredConstructor().newInstance()
-            val addAssetPath = android.content.res.AssetManager::class.java
-                .getDeclaredMethod("addAssetPath", String::class.java)
-            addAssetPath.isAccessible = true
-            addAssetPath.invoke(am, app.apkPath)
-
-            val parser = am.openXmlResourceParser("AndroidManifest.xml")
-
-            var packageName = app.packageName
-            var versionCode = 0L
-            var versionName = ""
-            val activities = mutableListOf<ActivityInfo>()
-            val services = mutableListOf<android.content.pm.ServiceInfo>()
-            val providers = mutableListOf<android.content.pm.ProviderInfo>()
-            val permissions = mutableListOf<String>()
-
-            var currentActivityName: String? = null
-            var currentActivityTheme = 0
-            var appThemeResId = 0
-            var inActivity = false
-            var inIntentFilter = false
-
-            var eventType = parser.eventType
-            while (eventType != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
-                when (eventType) {
-                    org.xmlpull.v1.XmlPullParser.START_TAG -> {
-                        when (parser.name) {
-                            "manifest" -> {
-                                packageName = parser.getAttributeValue(null, "package")
-                                    ?: app.packageName
-                                versionCode = parser.getAttributeValue(ANDROID_NS, "versionCode")
-                                    ?.toLongOrNull() ?: 0L
-                                versionName = parser.getAttributeValue(ANDROID_NS, "versionName")
-                                    ?: ""
-                            }
-                            "application" -> {
-                                appThemeResId = parser.getAttributeResourceValue(ANDROID_NS, "theme", 0)
-                            }
-                            "activity", "activity-alias" -> {
-                                inActivity = true
-                                val name = parser.getAttributeValue(ANDROID_NS, "name")
-                                currentActivityName = resolveClassName(name, packageName)
-                                currentActivityTheme = parser.getAttributeResourceValue(ANDROID_NS, "theme", 0)
-                            }
-                            "service" -> {
-                                val name = parser.getAttributeValue(ANDROID_NS, "name")
-                                if (name != null) {
-                                    val si = android.content.pm.ServiceInfo()
-                                    si.name = resolveClassName(name, packageName)
-                                    si.packageName = packageName
-                                    services.add(si)
-                                }
-                            }
-                            "provider" -> {
-                                val name = parser.getAttributeValue(ANDROID_NS, "name")
-                                val authority = parser.getAttributeValue(ANDROID_NS, "authorities")
-                                if (name != null) {
-                                    val pi = android.content.pm.ProviderInfo()
-                                    pi.name = resolveClassName(name, packageName)
-                                    pi.packageName = packageName
-                                    pi.authority = authority
-                                    providers.add(pi)
-                                }
-                            }
-                            "uses-permission" -> {
-                                val perm = parser.getAttributeValue(ANDROID_NS, "name")
-                                if (perm != null) permissions.add(perm)
-                            }
-                            "intent-filter" -> {
-                                if (inActivity) inIntentFilter = true
-                            }
-                            "action" -> {
-                                if (inIntentFilter) {
-                                    // Parsing intent-filter actions (for future MAIN/LAUNCHER detection)
-                                }
-                            }
-                            "category" -> {
-                                if (inIntentFilter) {
-                                    // Parsing intent-filter categories
-                                }
-                            }
-                        }
-                    }
-                    org.xmlpull.v1.XmlPullParser.END_TAG -> {
-                        when (parser.name) {
-                            "activity", "activity-alias" -> {
-                                if (currentActivityName != null) {
-                                    val ai = ActivityInfo()
-                                    ai.name = currentActivityName
-                                    ai.packageName = packageName
-                                    ai.theme = currentActivityTheme
-                                    activities.add(ai)
-                                }
-                                inActivity = false
-                                inIntentFilter = false
-                                currentActivityName = null
-                                currentActivityTheme = 0
-                            }
-                            "intent-filter" -> inIntentFilter = false
-                        }
-                    }
-                }
-                eventType = parser.next()
+            val extract = ApkManifestExtractor.extract(app.apkPath) ?: run {
+                Timber.tag(TAG).w("parseApkDirect: extract returned null for ${app.packageName}")
+                return
             }
-            parser.close()
-            am.close()
 
-            // Build PackageInfo from parsed data
             val info = PackageInfo()
-            info.packageName = packageName
-            info.versionName = versionName
+            info.packageName = extract.packageName
+            info.versionName = extract.versionName
             @Suppress("DEPRECATION")
-            info.versionCode = versionCode.toInt()
+            info.versionCode = extract.versionCode.toInt()
 
-            val appInfo = ApplicationInfo()
-            appInfo.packageName = packageName
-            appInfo.sourceDir = app.apkPath
-            appInfo.publicSourceDir = app.apkPath
-            appInfo.dataDir = "${context.filesDir}/${VirtualConstants.VIRTUAL_DIR}/" +
+            val dataDir = "${context.filesDir}/${VirtualConstants.VIRTUAL_DIR}/" +
                     "${VirtualConstants.VIRTUAL_DATA_DIR}/${app.instanceId}"
-            appInfo.nativeLibraryDir = "${appInfo.dataDir}/lib"
-            appInfo.enabled = true
-            appInfo.flags = ApplicationInfo.FLAG_INSTALLED
-            appInfo.theme = appThemeResId
+            val appInfo = ApplicationInfo().apply {
+                packageName = extract.packageName
+                sourceDir = app.apkPath
+                publicSourceDir = app.apkPath
+                this.dataDir = dataDir
+                nativeLibraryDir = "$dataDir/lib"
+                enabled = true
+                flags = ApplicationInfo.FLAG_INSTALLED
+                theme = extract.appThemeResId
+            }
             info.applicationInfo = appInfo
 
-            // Link each ActivityInfo to applicationInfo so getThemeResource() fallback works
-            activities.forEach { it.applicationInfo = appInfo }
-
-            info.activities = activities.toTypedArray()
-            info.services = services.toTypedArray()
-            info.providers = providers.toTypedArray()
-            info.requestedPermissions = permissions.toTypedArray()
-
-            // Extract signing certificates from APK so GMS/Firebase can verify
-            // the app's identity (fingerprint hash, GoogleSignatureVerifier, etc.)
-            try {
-                val archiveInfo = context.packageManager.getPackageArchiveInfo(
-                    app.apkPath,
-                    PackageManager.GET_SIGNING_CERTIFICATES
-                )
-                if (archiveInfo?.signingInfo != null) {
-                    info.signingInfo = archiveInfo.signingInfo
-                    Timber.tag(TAG).d("parseApkDirect: extracted signingInfo for $packageName")
-                } else {
-                    // Fallback to deprecated GET_SIGNATURES for older signing schemes
-                    @Suppress("DEPRECATION")
-                    val archiveLegacy = context.packageManager.getPackageArchiveInfo(
-                        app.apkPath,
-                        @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES
-                    )
-                    @Suppress("DEPRECATION")
-                    if (archiveLegacy?.signatures != null) {
-                        @Suppress("DEPRECATION")
-                        info.signatures = archiveLegacy.signatures
-                        Timber.tag(TAG).d("parseApkDirect: extracted legacy signatures for $packageName")
-                    }
+            info.activities = extract.activities.mapTo(mutableListOf()) { c ->
+                ActivityInfo().apply {
+                    name = c.name
+                    packageName = extract.packageName
+                    theme = c.theme
+                    applicationInfo = appInfo
                 }
-            } catch (e: Exception) {
-                Timber.tag(TAG).w("Could not extract signing info for $packageName: ${e.message}")
-            }
+            }.toTypedArray()
+            info.services = extract.services.mapTo(mutableListOf()) { c ->
+                ServiceInfo().apply {
+                    name = c.name
+                    packageName = extract.packageName
+                }
+            }.toTypedArray()
+            info.providers = extract.providers.mapTo(mutableListOf()) { c ->
+                ProviderInfo().apply {
+                    name = c.name
+                    packageName = extract.packageName
+                    authority = c.authority
+                }
+            }.toTypedArray()
+            info.requestedPermissions = extract.permissions.toTypedArray()
 
-            packageInfoCache[packageName] = info
-            Timber.tag(TAG).d("parseApkDirect: cached PackageInfo for $packageName " +
-                    "(${activities.size} activities, ${services.size} services)")
+            extractSignatures(app.apkPath, extract.packageName, info)
+
+            packageInfoCache[extract.packageName] = info
+            Timber.tag(TAG).d(
+                "parseApkDirect: cached PackageInfo for ${extract.packageName} " +
+                        "(${extract.activities.size} activities, ${extract.services.size} services)"
+            )
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "parseApkDirect failed for ${app.packageName}")
         }
     }
 
     /**
-     * Resolve a class name from the manifest. Handles:
-     * - ".MyActivity" → "com.pkg.MyActivity" (relative with dot)
-     * - "MyActivity" → "com.pkg.MyActivity" (short name, no dot)
-     * - "com.pkg.MyActivity" → "com.pkg.MyActivity" (already fully qualified)
+     * 从 APK 提取签名证书填进 [info]（GMS/Firebase 需要指纹校验）。
+     * 先 `GET_SIGNING_CERTIFICATES`，失败回落废弃的 `GET_SIGNATURES`；两者都失败只记日志。
      */
-    private fun resolveClassName(name: String?, packageName: String): String? {
-        if (name == null) return null
-        return when {
-            name.startsWith(".") -> "$packageName$name"
-            !name.contains(".") -> "$packageName.$name"
-            else -> name
+    @Suppress("DEPRECATION")
+    private fun extractSignatures(apkPath: String, packageName: String, info: PackageInfo) {
+        try {
+            val archive = context.packageManager.getPackageArchiveInfo(
+                apkPath,
+                PackageManager.GET_SIGNING_CERTIFICATES
+            )
+            if (archive?.signingInfo != null) {
+                info.signingInfo = archive.signingInfo
+                Timber.tag(TAG).d("parseApkDirect: extracted signingInfo for %s", packageName)
+                return
+            }
+            val legacy = context.packageManager.getPackageArchiveInfo(
+                apkPath,
+                PackageManager.GET_SIGNATURES
+            )
+            if (legacy?.signatures != null) {
+                info.signatures = legacy.signatures
+                Timber.tag(TAG).d("parseApkDirect: extracted legacy signatures for %s", packageName)
+            }
+        } catch (e: Exception) {
+            Timber.tag(TAG).w("Could not extract signing info for %s: %s", packageName, e.message)
         }
     }
 
