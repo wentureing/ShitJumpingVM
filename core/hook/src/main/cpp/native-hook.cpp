@@ -44,6 +44,8 @@ constexpr int kDiagMarkerCapacity = 64;
 std::atomic<uint64_t> g_diag_no_xlat{0};
 // 库级 patch 作用域判定（N2-A 搬出）；本文件只保留日志文本与计数
 #include "core/lib_filter.h"
+// 库名匹配纯逻辑（basename / 尾匹配），host 可测
+#include "core/lib_name.h"
 // 诊断白名单（由 core/common/src/main/resources/diag_channels.tsv 生成，勿手改）
 #include "core/diag_channels.inc"
 #include <android/log.h>
@@ -2633,25 +2635,6 @@ static void repatch_loaded_libs() {
  * 并发：`g_patch_mutex` 用 `try_lock`——异步 pass 可能正持锁遍历并触发 linker 锁，
  * 此时若阻塞等待会与 `dlopen` 的 linker 锁形成死锁。拿不到就返回 `kLocked`，由调用方投异步。
  */
-static void basename_of(const char* p, char* out, size_t cap) {
-    if (cap == 0) return;
-    out[0] = '\0';
-    if (p == nullptr) return;
-    const char* bang = strstr(p, "!/");          // APK 内路径：只取 "!/" 之后
-    const char* s = (bang != nullptr) ? bang + 2 : p;
-    const char* slash = strrchr(s, '/');
-    snprintf(out, cap, "%s", (slash != nullptr) ? slash + 1 : s);
-}
-
-static bool tail_match(const char* dlpi_name, const char* want_basename) {
-    if (dlpi_name == nullptr || want_basename == nullptr) return false;
-    const size_t n = strlen(dlpi_name);
-    const size_t w = strlen(want_basename);
-    if (w == 0 || n <= w) return false;
-    if (strcmp(dlpi_name + (n - w), want_basename) != 0) return false;
-    return dlpi_name[n - w - 1] == '/';
-}
-
 namespace {
 struct JustLoadedCtx {
     char base[256];
@@ -2662,7 +2645,7 @@ struct JustLoadedCtx {
 static int patch_just_loaded_cb(struct dl_phdr_info* info, size_t, void* data) {
     JustLoadedCtx* c = static_cast<JustLoadedCtx*>(data);
     if (info->dlpi_name == nullptr || info->dlpi_name[0] == '\0') return 0;
-    if (!tail_match(info->dlpi_name, c->base)) return 0;
+    if (!nextvm::libname::tail_match(info->dlpi_name, c->base)) return 0;
     const ElfW(Dyn)* dyn = nullptr;
     for (int i = 0; i < info->dlpi_phnum; i++) {
         if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) {
@@ -2697,7 +2680,7 @@ static JustLoadedResult patch_just_loaded(const char* filename) {
     }
 
     JustLoadedCtx c{};
-    basename_of(filename, c.base, sizeof(c.base));
+    nextvm::libname::basename_of(filename, c.base, sizeof(c.base));
     if (c.base[0] == '\0') return JustLoadedResult::kNotFound;
 
     const auto t0 = std::chrono::steady_clock::now();
