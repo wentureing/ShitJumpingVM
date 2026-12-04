@@ -7105,11 +7105,17 @@ static jstring hooked_nativeLoad(JNIEnv* env, jclass runtimeClass,
     if (g_orig_nativeLoad_fn != nullptr) {
         jstring result = ((NativeLoadFn)g_orig_nativeLoad_fn)(
             env, runtimeClass, filename, classLoader, caller);
-        // The load may have brought new libraries into the process
-        // (e.g. a packer shell's libDexHelper.so via System.loadLibrary
-        // in the guest Application's attach). Patch their GOTs now —
-        // before any of their JNI methods get invoked.
-        patch_newly_loaded_libraries();
+        // 加载可能带来新库（如壳的 libDexHelper.so）。这里原先是**全量** patch：
+        // 每次 System.loadLibrary 都遍历一遍全部库，实测探针启动期就贡献 18 趟
+        // late_passes（真正的 dirty 只有 0 趟，sync_locked=0）。
+        // 改为与 dlopen 路径一致的**同步单库**；定位失败也无妨，后续 dlopen/pass 会补。
+        if (filename != nullptr) {
+            const char* cname = env->GetStringUTFChars(filename, nullptr);
+            if (cname != nullptr) {
+                patch_just_loaded(cname);
+                env->ReleaseStringUTFChars(filename, cname);
+            }
+        }
         return result;
     }
 
