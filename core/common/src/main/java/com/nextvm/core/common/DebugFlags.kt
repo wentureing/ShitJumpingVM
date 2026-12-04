@@ -52,6 +52,19 @@ object DebugFlags {
     /** 详细输出（目录方法调用、open 命中/未命中），默认 false。 */
     const val VERBOSE = "verbose"
 
+    /**
+     * secneo 加固调查探针（v53–v63），默认 **false**。
+     *
+     * 打开后：guest bind 时会输出 v53/v55/v56/v58/v59/v61/v63 一系列 breadcrumb
+     * （`findLibrary(DexHelper)`、`H.is(0)`、maps 前后快照、`readRealMaps` 真实视图、
+     * bss 槽读取）。用于①复现加固壳问题 ②新加固壳适配（v58 的
+     * `mInitialApplication` 植入手法可复用）③判断某壳是否需要兼容层。
+     *
+     * 默认关的理由：对普通 guest 是纯开销（`findLibrary` 会触发 dex 路径查找），
+     * 且写入的 `v56 probe` 行会干扰 golden 契约的可读性。
+     */
+    const val SEC_NEO_PROBE = "secNeoProbe"
+
     /** guest 进程是否注册路径重定向规则（v142 引入，默认 true）。 */
     const val GUEST_REDIRECT = "guestRedirect"
 
