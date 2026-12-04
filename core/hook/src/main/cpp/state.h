@@ -27,6 +27,9 @@ struct NativeHookStats {
     std::atomic<int> late_libs_added{0};
     // 去抖统计：到达时"已有未处理请求"的次数（只说明被合并，不代表丢请求）
     std::atomic<int> patch_merged{0};
+    // F1+F2：dlopen 返回点同步 patch 单库的次数 / 其中超过 5ms 的次数
+    std::atomic<int> sync_patch_calls{0};
+    std::atomic<int> sync_patch_slow{0};
     std::atomic<int> spoof_calls{0};
     std::atomic<int> maps_lines{0};
     std::atomic<int> maps_hidden{0};
