@@ -1,6 +1,7 @@
 package com.nextvm.core.apk
 
 import android.content.res.AssetManager
+import android.content.res.XmlResourceParser
 import org.xmlpull.v1.XmlPullParser
 import timber.log.Timber
 
@@ -76,7 +77,12 @@ object ApkManifestExtractor {
         }
     }
 
-    private fun parse(parser: XmlPullParser): ManifestExtract? {
+    /**
+     * 注意参数类型是 [XmlResourceParser] 而不是 [XmlPullParser]：
+     * 后者没有 `getAttributeResourceValue`（那是 AttributeSet 的方法），
+     * 而 `AssetManager.openXmlResourceParser` 返回的正是两者兼有的实现。
+     */
+    private fun parse(parser: XmlResourceParser): ManifestExtract? {
         var packageName: String? = null
         var versionName = "unknown"
         var versionCode = 0L
