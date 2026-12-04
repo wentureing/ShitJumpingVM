@@ -1228,16 +1228,19 @@ static void* hooked_dlopen(const char* filename, int flags) {
                      filename != nullptr ? filename : "(null)", who);
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
         }
-        // F1+F2：优先在返回点**同步** patch 刚加载的这一个库；超时/拿不到锁再投异步兜底。
+        // F1+F2：优先在返回点**同步** patch 刚加载的这一个库。
+        // 注意不能再用 should_request_pass_for 门控：dlopen 的 filename 常是相对名
+        // （libfoo.so），classify_lib 拿不到路径会判 kSkip，把同步路径整条挡掉。
+        // 判断交给 patch_just_loaded 内部（尾匹配定位 + patch_library_got 的完整过滤链）。
         if (is_graphics_load(filename)) {
             char gline[256];
             snprintf(gline, sizeof(gline),
                      "load monitor skip graphics: %s\n",
                      filename != nullptr ? filename : "(null)");
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", gline);
-        } else if (should_request_pass_for(filename)) {
+        } else if (filename != nullptr && filename[0] != '\0') {
             const uint64_t us = patch_just_loaded(filename);
-            if (us == 0 || us > 5000) request_patch_pass();
+            if (us == 0) request_patch_pass();   // 未定位到/拿不到锁 → 异步兜底
         }
     }
     return handle;
@@ -1284,9 +1287,9 @@ static void* hooked_android_dlopen_ext(const char* filename, int flags,
             snprintf(gline, sizeof(gline), "load monitor skip graphics: %s\n",
                      filename != nullptr ? filename : "(null)");
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", gline);
-        } else if (should_request_pass_for(filename)) {
+        } else if (filename != nullptr && filename[0] != '\0') {
             const uint64_t us = patch_just_loaded(filename);   // F1+F2：同步单库
-            if (us == 0 || us > 5000) request_patch_pass();
+            if (us == 0) request_patch_pass();
         }
     }
     return handle;
@@ -1328,9 +1331,9 @@ static void* hooked_loader_android_dlopen_ext(
             snprintf(gline, sizeof(gline), "load monitor skip graphics: %s\n",
                      filename != nullptr ? filename : "(null)");
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", gline);
-        } else if (should_request_pass_for(filename)) {
+        } else if (filename != nullptr && filename[0] != '\0') {
             const uint64_t us = patch_just_loaded(filename);   // F1+F2：同步单库
-            if (us == 0 || us > 5000) request_patch_pass();
+            if (us == 0) request_patch_pass();
         }
     }
     return handle;
