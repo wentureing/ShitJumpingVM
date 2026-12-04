@@ -709,14 +709,22 @@ static bool should_request_pass_for(const char* dlopen_name) {
     return true;
 }
 
-// v150-步骤0：验证 bionic 的 dlinfo(RTLD_DI_LINKMAP) 能否直接给出库的加载基址。
+// v150-步骤0：验证能否绕过全量遍历直接定位单库的加载基址。
+// dlinfo 不在 NDK 公开头文件里（bionic 未导出声明），所以用 dlsym 运行时解析；
+// 取不到就记 UNAVAILABLE，回退时再考虑 dl_iterate_phdr 尾匹配。
 // 只观测、不改逻辑；只记录 app 库（/data/app、/virtual、libprobe），避免刷屏。
-// 判据：base 与 dl_iterate_phdr 的 dlpi_addr 一致（同一库在 hook-syms.log 里能对上）。
 #ifndef RTLD_DI_LINKMAP
 #define RTLD_DI_LINKMAP 2
 #endif
 static void ns_write_diag_line(const char* file, const char* line);
 static std::atomic<int> g_dlinfo_probe{0};
+
+typedef int (*DiDlinfoFn)(void* handle, int request, void* info);
+
+static DiDlinfoFn resolve_dlinfo() {
+    static DiDlinfoFn fn = reinterpret_cast<DiDlinfoFn>(dlsym(RTLD_DEFAULT, "dlinfo"));
+    return fn;
+}
 
 static void diag_probe_dlinfo(void* handle, const char* filename) {
     if (handle == nullptr || filename == nullptr) return;
@@ -726,13 +734,18 @@ static void diag_probe_dlinfo(void* handle, const char* filename) {
     if (!interesting) return;
     if (g_dlinfo_probe.fetch_add(1, std::memory_order_relaxed) >= 24) return;
 
-    struct link_map* lm = nullptr;
     char line[512];
-    if (dlinfo(handle, RTLD_DI_LINKMAP, static_cast<void*>(&lm)) == 0 && lm != nullptr) {
+    DiDlinfoFn fn = resolve_dlinfo();
+    if (fn == nullptr) {
+        snprintf(line, sizeof(line), "dlinfo-probe UNAVAILABLE file=%s\n", filename);
+        ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
+        return;
+    }
+    struct link_map* lm = nullptr;
+    if (fn(handle, RTLD_DI_LINKMAP, static_cast<void*>(&lm)) == 0 && lm != nullptr) {
         snprintf(line, sizeof(line), "dlinfo-probe ok file=%s base=0x%llx name=%s\n",
                  filename,
-                 static_cast<unsigned long long>(
-                     reinterpret_cast<uintptr_t>(lm->l_addr)),
+                 static_cast<unsigned long long>(static_cast<uintptr_t>(lm->l_addr)),
                  lm->l_name != nullptr ? lm->l_name : "(null)");
     } else {
         snprintf(line, sizeof(line), "dlinfo-probe FAILED file=%s errno=%d\n", filename, errno);
