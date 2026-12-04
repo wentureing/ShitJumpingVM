@@ -213,10 +213,17 @@ object ApkManifestExtractor {
         )
     }
 
-    /** 相对类名（`.Foo` / `Foo`）补全成全限定名。与 `ApkParser.resolveComponentName` 等价。 */
+    /**
+     * 相对类名（`.Foo` / `Foo`）补全成全限定名。
+     *
+     * 空名字或空包名时**原样返回**：上游两份实现（`ApkParser.resolveComponentName` /
+     * `PackageManagerProxy.resolveClassName`）对空名字会拼出 `pkg.` 这种垃圾值，
+     * 这里收口（无调用者受影响 —— `parseApkDirect` 自 2026-09-26 起没有调用者）。
+     */
     internal fun resolveComponentName(packageName: String?, name: String): String {
-        if (name.startsWith(".") && packageName != null) return "$packageName$name"
-        if (!name.contains(".") && packageName != null) return "$packageName.$name"
+        if (name.isEmpty() || packageName.isNullOrEmpty()) return name
+        if (name.startsWith(".")) return "$packageName$name"
+        if (!name.contains(".")) return "$packageName.$name"
         return name
     }
 

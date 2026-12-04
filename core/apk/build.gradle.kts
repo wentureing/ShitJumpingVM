@@ -26,4 +26,9 @@ dependencies {
     ksp(libs.hilt.compiler)
     implementation(libs.coroutines.core)
     implementation(libs.coroutines.android)
+
+    // R2′-3c：本模块此前零测试。先测不依赖 Android 运行时的纯逻辑
+    // （ApkManifestExtractor.resolveComponentName）；XML 解析需要 Robolectric，
+    // 等有 fixture APK 再加。
+    testImplementation(libs.junit)
 }
