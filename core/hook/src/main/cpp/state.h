@@ -30,6 +30,11 @@ struct NativeHookStats {
     // F1+F2：dlopen 返回点同步 patch 单库的次数 / 其中超过 5ms 的次数
     std::atomic<int> sync_patch_calls{0};
     std::atomic<int> sync_patch_slow{0};
+    // F1+F2 失败归因：拿不到锁（该投异步）/ 未定位到库（不该投异步）
+    std::atomic<int> sync_miss_locked{0};
+    std::atomic<int> sync_miss_notfound{0};
+    // 观察器（无功能副作用）：未定位到的加载里，非 ELF 后缀（.dex/.oat/.vdex/.apk）的占比
+    std::atomic<int> sync_miss_dex{0};
     std::atomic<int> spoof_calls{0};
     std::atomic<int> maps_lines{0};
     std::atomic<int> maps_hidden{0};

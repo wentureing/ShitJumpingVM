@@ -250,9 +250,10 @@ static orig_loader_android_dlopen_ext_t real_loader_android_dlopen_ext = nullptr
 // libraries loaded after nativeInit (e.g. a packer shell's .so brought in
 // via System.loadLibrary) receive the same GOT hooks as startup libraries.
 static void patch_newly_loaded_libraries();
-// F1+F2：在 dlopen 返回点同步 patch 刚加载的那一个库（尾匹配定位，失败则返回 0 表示未处理）。
-// 返回本次耗时（微秒），调用方据此决定是否再投一趟异步兜底。
-static uint64_t patch_just_loaded(const char* filename);
+// F1+F2：在 dlopen 返回点同步 patch 刚加载的那一个库。
+// 返回值区分"该投异步"（kLocked）与"不该投"（kNotFound）——后者多为 dex/已 patch 的加载。
+enum class JustLoadedResult { kPatched, kLocked, kNotFound };
+static JustLoadedResult patch_just_loaded(const char* filename);
 
 // ==================== 异步 patch 请求（2026-11-29） ====================
 //
@@ -1239,8 +1240,8 @@ static void* hooked_dlopen(const char* filename, int flags) {
                      filename != nullptr ? filename : "(null)");
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", gline);
         } else if (filename != nullptr && filename[0] != '\0') {
-            const uint64_t us = patch_just_loaded(filename);
-            if (us == 0) request_patch_pass();   // 未定位到/拿不到锁 → 异步兜底
+            // 只有"拿不到锁"才投异步；kNotFound 多为 dex/已 patch，投异步纯浪费
+            if (patch_just_loaded(filename) == JustLoadedResult::kLocked) request_patch_pass();
         }
     }
     return handle;
@@ -1288,8 +1289,7 @@ static void* hooked_android_dlopen_ext(const char* filename, int flags,
                      filename != nullptr ? filename : "(null)");
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", gline);
         } else if (filename != nullptr && filename[0] != '\0') {
-            const uint64_t us = patch_just_loaded(filename);   // F1+F2：同步单库
-            if (us == 0) request_patch_pass();
+            if (patch_just_loaded(filename) == JustLoadedResult::kLocked) request_patch_pass();
         }
     }
     return handle;
@@ -1332,8 +1332,7 @@ static void* hooked_loader_android_dlopen_ext(
                      filename != nullptr ? filename : "(null)");
             ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", gline);
         } else if (filename != nullptr && filename[0] != '\0') {
-            const uint64_t us = patch_just_loaded(filename);   // F1+F2：同步单库
-            if (us == 0) request_patch_pass();
+            if (patch_just_loaded(filename) == JustLoadedResult::kLocked) request_patch_pass();
         }
     }
     return handle;
@@ -2626,27 +2625,36 @@ static void repatch_loaded_libs() {
 /**
  * F1+F2：在 dlopen 返回点**只 patch 刚加载的那一个库**。
  *
- * 定位用尾匹配（`dlpi_name` 以 `/<want>` 结尾），因为：
- *  - `dlinfo(RTLD_DI_LINKMAP)` 在 bionic 不可用（2026-12-03 实测 `dlsym` 也取不到）；
- *  - 遍历一次（几百 µs）+ 1~2 次 mprotect，比"全量 patch"便宜一个量级。
+ * 定位用 **basename 匹配**：`filename` 的形态很杂（相对名、系统绝对路径、
+ * 沙箱路径、以及 `...apk!/lib/...` 这种 APK 内路径），而 `dlpi_name` 总是解压后的真实路径。
+ * 取 filename 的最后一段（并剥掉 "!/" 前缀）后，与 `dlpi_name` 做 "/<basename>" 结尾匹配 ——
+ * 这样四类形态都能命中。
  *
  * 并发：`g_patch_mutex` 用 `try_lock`——异步 pass 可能正持锁遍历并触发 linker 锁，
- * 此时若阻塞等待会与 `dlopen` 的 linker 锁形成死锁。拿不到就返回 0，由调用方投异步。
+ * 此时若阻塞等待会与 `dlopen` 的 linker 锁形成死锁。拿不到就返回 `kLocked`，由调用方投异步。
  */
-static bool tail_match(const char* dlpi_name, const char* want) {
-    if (dlpi_name == nullptr || want == nullptr) return false;
+static void basename_of(const char* p, char* out, size_t cap) {
+    if (cap == 0) return;
+    out[0] = '\0';
+    if (p == nullptr) return;
+    const char* bang = strstr(p, "!/");          // APK 内路径：只取 "!/" 之后
+    const char* s = (bang != nullptr) ? bang + 2 : p;
+    const char* slash = strrchr(s, '/');
+    snprintf(out, cap, "%s", (slash != nullptr) ? slash + 1 : s);
+}
+
+static bool tail_match(const char* dlpi_name, const char* want_basename) {
+    if (dlpi_name == nullptr || want_basename == nullptr) return false;
     const size_t n = strlen(dlpi_name);
-    const size_t w = strlen(want);
-    if (w == 0 || n == 0) return false;
-    if (strchr(want, '/') != nullptr) return strcmp(dlpi_name, want) == 0;
-    if (n <= w) return false;
-    if (strcmp(dlpi_name + (n - w), want) != 0) return false;
+    const size_t w = strlen(want_basename);
+    if (w == 0 || n <= w) return false;
+    if (strcmp(dlpi_name + (n - w), want_basename) != 0) return false;
     return dlpi_name[n - w - 1] == '/';
 }
 
 namespace {
 struct JustLoadedCtx {
-    const char* want;
+    char base[256];
     bool patched;
 };
 }  // namespace
@@ -2654,7 +2662,7 @@ struct JustLoadedCtx {
 static int patch_just_loaded_cb(struct dl_phdr_info* info, size_t, void* data) {
     JustLoadedCtx* c = static_cast<JustLoadedCtx*>(data);
     if (info->dlpi_name == nullptr || info->dlpi_name[0] == '\0') return 0;
-    if (!tail_match(info->dlpi_name, c->want)) return 0;
+    if (!tail_match(info->dlpi_name, c->base)) return 0;
     const ElfW(Dyn)* dyn = nullptr;
     for (int i = 0; i < info->dlpi_phnum; i++) {
         if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) {
@@ -2670,13 +2678,29 @@ static int patch_just_loaded_cb(struct dl_phdr_info* info, size_t, void* data) {
     return 1;  // 找到即停
 }
 
-static uint64_t patch_just_loaded(const char* filename) {
-    if (filename == nullptr || filename[0] == '\0' || !g_initialized) return 0;
+// 观察器（无功能副作用）：非 ELF 后缀的加载（这些本来就不在 dl_iterate_phdr 里）
+static bool looks_like_non_elf(const char* filename) {
+    if (filename == nullptr) return false;
+    return strstr(filename, ".dex") != nullptr || strstr(filename, ".oat") != nullptr ||
+           strstr(filename, ".vdex") != nullptr || strstr(filename, ".apk") != nullptr ||
+           strstr(filename, ".art") != nullptr;
+}
+
+static JustLoadedResult patch_just_loaded(const char* filename) {
+    if (filename == nullptr || filename[0] == '\0' || !g_initialized) {
+        return JustLoadedResult::kNotFound;
+    }
     std::unique_lock<std::mutex> lock(g_patch_mutex, std::try_to_lock);
-    if (!lock.owns_lock()) return 0;  // 异步 pass 正在跑：交给它
+    if (!lock.owns_lock()) {
+        g_native_stats.sync_miss_locked.fetch_add(1, std::memory_order_relaxed);
+        return JustLoadedResult::kLocked;   // 异步 pass 正在跑：交给它
+    }
+
+    JustLoadedCtx c{};
+    basename_of(filename, c.base, sizeof(c.base));
+    if (c.base[0] == '\0') return JustLoadedResult::kNotFound;
 
     const auto t0 = std::chrono::steady_clock::now();
-    JustLoadedCtx c{filename, false};
     dl_iterate_phdr(patch_just_loaded_cb, &c);
     const auto us = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(
@@ -2684,7 +2708,13 @@ static uint64_t patch_just_loaded(const char* filename) {
 
     g_native_stats.sync_patch_calls.fetch_add(1, std::memory_order_relaxed);
     if (us > 5000) g_native_stats.sync_patch_slow.fetch_add(1, std::memory_order_relaxed);
-    return us;
+    if (c.patched) return JustLoadedResult::kPatched;
+
+    g_native_stats.sync_miss_notfound.fetch_add(1, std::memory_order_relaxed);
+    if (looks_like_non_elf(filename)) {
+        g_native_stats.sync_miss_dex.fetch_add(1, std::memory_order_relaxed);
+    }
+    return JustLoadedResult::kNotFound;
 }
 
 /**
@@ -2854,6 +2884,7 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeGetHookStats(
              "skipped_self_host=%d skipped_graphics=%d skipped_syslib=%d "
              "late_passes=%d late_libs=%d spoof=%d maps_lines=%d maps_hidden=%d "
              "patch_merged=%d sync_patch=%d sync_slow=%d "
+             "sync_locked=%d sync_nf=%d sync_nf_dex=%d "
              "rules=%zu diag_no_xlat=%llu patch_req=%llu patch_pass=%llu",
              g_native_stats.libs_scanned.load(),
              g_native_stats.libs_patched.load(),
@@ -2872,6 +2903,9 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeGetHookStats(
              g_native_stats.patch_merged.load(),
              g_native_stats.sync_patch_calls.load(),
              g_native_stats.sync_patch_slow.load(),
+             g_native_stats.sync_miss_locked.load(),
+             g_native_stats.sync_miss_notfound.load(),
+             g_native_stats.sync_miss_dex.load(),
              g_path_redirects.size(),
              static_cast<unsigned long long>(g_diag_no_xlat.load()),
              static_cast<unsigned long long>(g_patch_requests.load()),
