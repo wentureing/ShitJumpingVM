@@ -1465,10 +1465,14 @@ class ActivityThreadHook(
         }
 
         if (instanceId == null || apkPath == null || packageName == null) {
-            Timber.tag(TAG).w(
-                "Skipping pre-create injection for ${activity::class.java.name}: " +
-                    "instanceId=$instanceId apkPath=${apkPath != null} packageName=$packageName"
-            )
+            // Timber 在 guest 进程里会被 ROM 吞；同时写 breadcrumb 才能用 run-as 读到。
+            // 这里早退会跳过下面的 wrapActivityContext，Activity 的 mBase 保持 ContextImpl
+            // ⇒ getPackageName() 返回宿主包名（探针 env.identityReady=false 的根因之一）。
+            val msg = "preCreate SKIP ${activity::class.java.name}: " +
+                "instanceId=$instanceId apkPathNull=${apkPath == null} " +
+                "packageName=$packageName pendingWraps=${pendingContextWraps.keys}"
+            Timber.tag(TAG).w(msg)
+            com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb.log(msg)
             return
         }
 

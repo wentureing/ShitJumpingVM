@@ -64,6 +64,14 @@ class VirtualCallerResolver(
 
     fun isGuestProcess(): Boolean = processSlot() >= 0
 
+    /**
+     * 当前进程的 slot（`-1` = 非 guest 进程或尚未缓存）。
+     *
+     * 值来自 [cacheProcessSlotFromCurrentName] 在**改名之前**抓到并缓存的 `:pN`。
+     * 改名之后进程名是纯 guest 包名，**不能**再从进程名解析。
+     */
+    fun currentSlot(): Int = processSlot()
+
     fun currentInstanceId(): String? {
         val slot = processSlot()
         if (slot < 0) return null

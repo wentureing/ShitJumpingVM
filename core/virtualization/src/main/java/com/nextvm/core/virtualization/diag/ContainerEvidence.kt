@@ -72,13 +72,16 @@ object ContainerEvidence {
         }
     }
 
-    /** 从进程名 `pkg:pN` 解析 slot；解析不到返回 -1（VAM 没注入 VirtualProcessManager）。 */
-    private fun currentSlot(): Int {
-        val name = runCatching { android.app.Application.getProcessName() }.getOrNull() ?: return -1
-        val i = name.lastIndexOf(":p")
-        if (i < 0) return -1
-        return name.substring(i + 2).toIntOrNull() ?: -1
-    }
+    /**
+     * 当前进程占的 slot。
+     *
+     * 优先用 `VirtualCallerResolver` 的缓存值 —— 它在进程**改名之前**从 `com.nextvm.app:pN`
+     * 抓到并缓存（改名后进程名变成纯 guest 包名，再也读不到 `:pN`）。
+     * 拿不到时回落 -1（不再解析进程名，那条路在当前设计下必然失败）。
+     */
+    private fun currentSlot(): Int =
+        runCatching { com.nextvm.core.binder.VirtualCallerResolver.currentSlot() }
+            .getOrDefault(-1)
 
     /** `hook stats` 是 `key=value` 空格分隔；取不到返回 -1。 */
     private fun parseIntField(stats: String, key: String): Int {
