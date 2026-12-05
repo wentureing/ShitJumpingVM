@@ -40,23 +40,27 @@ object ActivityThreadApplicationPatch {
             initialField.set(thread, application)
 
             var bindInfo = "none"
+            // 注意：AOSP 的 `AppBindData` **从来没有 `appContext` 字段**
+            // （Android 8.0 与 Android 35 都只有 processName/appInfo/providers/...），
+            // 这里原本设 `appContext` 的代码一直抛 NoSuchFieldException、静默失败。
+            // `mInitialApplication` 已覆盖 `AppGlobals.getInitialApplication()` 这条路径，
+            // 所以直接记录 `AppBindData` 的实际字段名（便于诊断），不再尝试写 appContext。
             try {
                 val bindField = fieldOf(atClass, "mBoundApplication")
                 val bindData = bindField.get(thread)
                 if (bindData != null) {
-                    val ctxField = fieldOf(bindData.javaClass, "appContext")
-                    val beforeCtx =
-                        (ctxField.get(bindData) as? android.content.Context)?.packageName
-                    ctxField.set(bindData, application)
-                    bindInfo = "$beforeCtx -> ${application.packageName}"
+                    val fields = bindData.javaClass.declaredFields
+                        .filter { !java.lang.reflect.Modifier.isStatic(it.modifiers) }
+                        .joinToString(",") { it.name }
+                    bindInfo = "fields=[" + fields + "]"
                 }
             } catch (t: Throwable) {
-                bindInfo = "failed: " + t.javaClass.simpleName
+                bindInfo = "read-failed: " + t.javaClass.simpleName
             }
 
             GuestBreadcrumb.log(
                 "v138-appctx mInitialApplication " + before + " -> " +
-                    application.packageName + " ; mBoundApplication.appContext " + bindInfo
+                    application.packageName + " ; AppBindData " + bindInfo
             )
         } catch (t: Throwable) {
             GuestBreadcrumb.log(
