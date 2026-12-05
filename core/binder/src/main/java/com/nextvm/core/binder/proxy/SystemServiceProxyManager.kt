@@ -3107,13 +3107,40 @@ internal class JobSchedulerProxyHandler(
                         return try { method.invoke(original, *newArgs) }
                         catch (e: Exception) {
                             val cause = if (e is java.lang.reflect.InvocationTargetException) e.cause else e
-                            if (cause is SecurityException) null else throw e
+                            if (cause is SecurityException) {
+                                // 这里拿到 SecurityException 的典型原因：pkg 参数被改成了宿主
+                                // （见上面的 isVirtualPackage 循环），而 ShortcutInfo 内部仍是 guest
+                                // 包名 —— 系统校验不一致。返回 null 会被 ShortcutManager 拆箱成
+                                // boolean 时 NPE（ShortcutManager.java:150）→ 进程被杀（yespdf 实测）。
+                                ShortcutProbe.fileLog(
+                                    "${method.name} SecurityException, returning primitive default")
+                                nullSafeDefault(method)
+                            } else throw e
                         }
                     }
                     return invokeOriginal(method, args)
                 }
             }
         }
+    }
+
+    /**
+     * 代理方法无法给出真实返回值时，按返回类型给一个"无害的 primitive 默认值"。
+     *
+     * 为什么需要：AIDL 代理返回 `null` 给 `boolean`/`int` 等 primitive 返回类型时，
+     * 调用方（如 `ShortcutManager`）会**自动拆箱 NPE**，直接杀掉进程。
+     * 非 primitive 返回类型仍返回 null（保持"失败"语义，调用方有判空机会）。
+     */
+    private fun nullSafeDefault(method: Method): Any? = when (method.returnType) {
+        java.lang.Boolean.TYPE -> java.lang.Boolean.FALSE
+        java.lang.Integer.TYPE -> 0
+        java.lang.Long.TYPE -> 0L
+        java.lang.Float.TYPE -> 0f
+        java.lang.Double.TYPE -> 0.0
+        java.lang.Short.TYPE -> 0.toShort()
+        java.lang.Byte.TYPE -> 0.toByte()
+        java.lang.Character.TYPE -> 0.toChar()
+        else -> null
     }
 
     /**
