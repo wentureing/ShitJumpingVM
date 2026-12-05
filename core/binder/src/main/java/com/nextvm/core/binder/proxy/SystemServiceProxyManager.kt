@@ -988,6 +988,15 @@ internal class NotificationManagerProxyHandler(
     private fun handleEnqueueNotification(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
         if (!isVirtual || args == null) return invokeOriginalSafe(method, args)
 
+        // 三级策略（应用单独 > 配置组 > 全局）：block = 本地答 true，不转发。
+        // 见 docs/设计/设计-系统服务代理的欺骗策略.md §1
+        val guestPkg = (args.getOrNull(0) as? String)
+        if (guestPkg != null && !com.nextvm.core.model.NotifPolicy.shouldForward(guestPkg)) {
+            val (mode, source) = com.nextvm.core.model.NotifPolicy.modeWithSource(guestPkg)
+            Timber.tag(TAG).d("Notification blocked for $guestPkg (mode=$mode source=$source)")
+            return true
+        }
+
         // enqueueNotificationWithTag(String pkg, String opPkg, String tag, int id, Notification n, int userId)
         // Rewrite pkg (arg[0]) and opPkg (arg[1]) to host package
         val newArgs = args.toMutableList().toTypedArray()

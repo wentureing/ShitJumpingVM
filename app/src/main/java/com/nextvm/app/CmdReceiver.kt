@@ -267,6 +267,85 @@ class CmdReceiver : BroadcastReceiver() {
                 list.forEach { Log.i(TAG, "SPOOF_EXEMPT pkg=$it") }
             }
 
+            ACTION_POLICY_GET -> {
+                val pkg = intent.getStringExtra("pkg")
+                if (pkg.isNullOrBlank()) {
+                    Log.w(TAG, "POLICY_GET: missing --es pkg")
+                    return
+                }
+                val service = intent.getStringExtra("service")
+                    ?: com.nextvm.core.model.NotifPolicy.SERVICE_NOTIFICATION
+                val (mode, source) = com.nextvm.core.model.NotifPolicy.modeWithSource(pkg, service)
+                Log.i(TAG, "POLICY_GET pkg=$pkg service=$service mode=$mode source=$source")
+            }
+
+            ACTION_POLICY_SET -> {
+                val pkg = intent.getStringExtra("pkg")
+                val mode = intent.getStringExtra("mode")
+                if (pkg.isNullOrBlank() || mode.isNullOrBlank()) {
+                    Log.w(TAG, "POLICY_SET: missing --es pkg / --es mode")
+                    return
+                }
+                val service = intent.getStringExtra("service")
+                    ?: com.nextvm.core.model.NotifPolicy.SERVICE_NOTIFICATION
+                val ok = com.nextvm.core.model.NotifPolicy.setPerApp(pkg, service, mode)
+                val (eff, source) = com.nextvm.core.model.NotifPolicy.modeWithSource(pkg, service)
+                Log.i(
+                    TAG,
+                    "POLICY_SET pkg=$pkg service=$service mode=$mode ok=$ok " +
+                        "effective=$eff source=$source（重启 guest 后生效）"
+                )
+            }
+
+            ACTION_POLICY_CLEAR -> {
+                val pkg = intent.getStringExtra("pkg")
+                if (pkg.isNullOrBlank()) {
+                    Log.w(TAG, "POLICY_CLEAR: missing --es pkg")
+                    return
+                }
+                val service = intent.getStringExtra("service")
+                    ?: com.nextvm.core.model.NotifPolicy.SERVICE_NOTIFICATION
+                val removed = com.nextvm.core.model.NotifPolicy.clearPerApp(pkg, service)
+                Log.i(TAG, "POLICY_CLEAR pkg=$pkg service=$service removed=$removed")
+            }
+
+            ACTION_POLICY_GLOBAL -> {
+                val mode = intent.getStringExtra("mode")
+                if (mode.isNullOrBlank()) {
+                    Log.w(TAG, "POLICY_GLOBAL: missing --es mode")
+                    return
+                }
+                val service = intent.getStringExtra("service")
+                    ?: com.nextvm.core.model.NotifPolicy.SERVICE_NOTIFICATION
+                val ok = com.nextvm.core.model.NotifPolicy.setGlobal(service, mode)
+                Log.i(TAG, "POLICY_GLOBAL service=$service mode=$mode ok=$ok（重启 guest 后生效）")
+            }
+
+            ACTION_POLICY_GROUP -> {
+                val group = intent.getStringExtra("group")
+                val mode = intent.getStringExtra("mode")
+                if (group.isNullOrBlank() || mode.isNullOrBlank()) {
+                    Log.w(TAG, "POLICY_GROUP: missing --es group / --es mode")
+                    return
+                }
+                val service = intent.getStringExtra("service")
+                    ?: com.nextvm.core.model.NotifPolicy.SERVICE_NOTIFICATION
+                val pkgsRaw = intent.getStringExtra("packages")
+                val pkgs = pkgsRaw?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+                val ok = com.nextvm.core.model.NotifPolicy.setGroup(group, service, mode, pkgs)
+                Log.i(TAG, "POLICY_GROUP group=$group service=$service mode=$mode ok=$ok pkgs=$pkgs（重启 guest 后生效）")
+            }
+
+            ACTION_POLICY_LIST -> {
+                Log.i(
+                    TAG,
+                    "POLICY_LIST loaded=${com.nextvm.core.model.NotifPolicy.isLoaded()}"
+                )
+                com.nextvm.core.model.NotifPolicy.snapshot().lineSequence()
+                    .filter { it.isNotBlank() }
+                    .forEach { Log.i(TAG, "POLICY $it") }
+            }
+
             ACTION_CONTENT_ROOT_ADD -> {
                 val pkg = intent.getStringExtra("pkg")
                 if (pkg.isNullOrBlank()) {
@@ -461,6 +540,14 @@ class CmdReceiver : BroadcastReceiver() {
     const val ACTION_SPOOF_EXEMPT_ADD = "com.nextvm.cmd.SPOOF_EXEMPT_ADD"
         const val ACTION_SPOOF_EXEMPT_REMOVE = "com.nextvm.cmd.SPOOF_EXEMPT_REMOVE"
         const val ACTION_SPOOF_EXEMPT_LIST = "com.nextvm.cmd.SPOOF_EXEMPT_LIST"
+
+        // 系统服务代理策略（见 docs/设计/设计-系统服务代理的欺骗策略.md §1.5）
+        const val ACTION_POLICY_GET = "com.nextvm.cmd.POLICY_GET"
+        const val ACTION_POLICY_SET = "com.nextvm.cmd.POLICY_SET"
+        const val ACTION_POLICY_CLEAR = "com.nextvm.cmd.POLICY_CLEAR"
+        const val ACTION_POLICY_GLOBAL = "com.nextvm.cmd.POLICY_GLOBAL"
+        const val ACTION_POLICY_GROUP = "com.nextvm.cmd.POLICY_GROUP"
+        const val ACTION_POLICY_LIST = "com.nextvm.cmd.POLICY_LIST"
 
         // --- 容器自检（2026-11-25）---
         // 主动执行：临时规则命中/移除、写入落沙箱、未知路径不误改、诊断通道可写、配置可读

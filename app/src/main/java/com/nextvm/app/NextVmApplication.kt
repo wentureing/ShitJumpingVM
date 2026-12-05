@@ -24,6 +24,8 @@ class NextVmApplication : Application() {
         super.onCreate()
         // 路径欺骗配置只在启动时读一次（改配置需重启生效）
         runCatching { com.nextvm.core.model.PathSpoofConfig.load(filesDir) }
+        // 系统服务代理策略（通知/无障碍/壁纸/DP/媒体 的 forward|block），同样只在启动时读一次
+        runCatching { com.nextvm.core.model.NotifPolicy.load(filesDir) }
 
 
         // ===== 标准行为记录：Android 官方生命周期回调旁听启动编排顺序 =====
