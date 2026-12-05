@@ -242,6 +242,14 @@ class VirtualApplicationManager @Inject constructor(
                         "native",
                         "hook stats: " + nativeHookBridge.hookStats()
                     )
+                    // 容器侧证据快照：bind 后一次写全（探针报告的对照物）
+                    val fwStats = nativeHookBridge.hookStats()
+                    com.nextvm.core.virtualization.diag.ContainerEvidence.writeOnce(
+                        filesDir = fwApp.filesDir,
+                        packageName = packageName,
+                        instanceId = instanceId,
+                        nativeHookStats = fwStats,
+                    )
                     scheduleGuestStackDumps(packageName)
                     scheduleHijackTrace(packageName)
                     GuestBindBackgroundTasks.scheduleObservers(packageName, fwApp.filesDir)
@@ -339,6 +347,14 @@ class VirtualApplicationManager @Inject constructor(
             com.nextvm.core.common.DebugTrace.event(
                 "native",
                 "hook stats: " + nativeHookBridge.hookStats()
+            )
+            // 容器侧证据快照（legacy 路径）：与 framework 路径同样的内容
+            val legacyStats = nativeHookBridge.hookStats()
+            com.nextvm.core.virtualization.diag.ContainerEvidence.writeOnce(
+                filesDir = application.filesDir,
+                packageName = packageName,
+                instanceId = instanceId,
+                nativeHookStats = legacyStats,
             )
             return application
 
@@ -1276,4 +1292,5 @@ private fun loadedApkWitness(loadedApk: Any): String {
         " ai.sourceDir=" + ai?.sourceDir +
         " mApplication=" + appDesc
 }
+
 

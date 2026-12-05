@@ -145,6 +145,17 @@ object DebugFlags {
         FRAMEWORK_BIND to true
     ).joinToString(", ") { (n, d) -> n + "=" + isOn(n, d) }
 
+    /**
+     * 读开关的**原始字符串**（不做布尔转换）。未设置返回空串。
+     *
+     * 用于 `container-evidence` 这类"把当时的配置记下来"的场景：
+     * `libAllow` / `symAllow` / `pkgAllow` 是逗号分隔的列表，不是布尔。
+     */
+    fun str(name: String): String {
+        if (!ENABLED) return ""
+        return readProperty(PREFIX + name) ?: ""
+    }
+
     private fun readProperty(key: String): String? = try {
         val cls = Class.forName("android.os.SystemProperties")
         val get = cls.getMethod("get", String::class.java, String::class.java)
