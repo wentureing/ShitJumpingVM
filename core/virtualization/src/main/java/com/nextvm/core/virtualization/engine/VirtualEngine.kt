@@ -2253,12 +2253,16 @@ class VirtualEngine @Inject constructor(
             val currentBase = mBaseField.get(activity) as? android.content.Context
                 ?: run {
                     Timber.tag(TAG).w("Activity base context is null for $instanceId")
+                    com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
+                        .log("wrapActivityContext SKIP base-null $instanceId")
                     return
                 }
 
             // Don't double-wrap
             if (currentBase is com.nextvm.core.sandbox.VirtualContext) {
                 Timber.tag(TAG).d("Activity already wrapped for $instanceId")
+                com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
+                    .log("wrapActivityContext SKIP already-wrapped $instanceId")
                 return
             }
 
@@ -2293,8 +2297,14 @@ class VirtualEngine @Inject constructor(
             // Replace the Activity's base context
             mBaseField.set(activity, virtualContext)
             Timber.tag(TAG).d("VirtualContext wrapped for activity $instanceId")
+            // 这四个出口都要留 breadcrumb：调用方用 runSafe 包着，异常会被吞，
+            // 而 guest 进程的 Timber 在部分 ROM 上不可见 → 只能靠 breadcrumb 判读。
+            com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
+                .log("wrapActivityContext OK $instanceId (${activity.javaClass.name})")
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Failed to wrap activity context for $instanceId")
+            com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
+                .logThrowable("wrapActivityContext FAILED $instanceId", e)
         }
     }
 
