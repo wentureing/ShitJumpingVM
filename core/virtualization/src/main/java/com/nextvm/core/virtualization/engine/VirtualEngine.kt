@@ -2299,8 +2299,9 @@ class VirtualEngine @Inject constructor(
             Timber.tag(TAG).d("VirtualContext wrapped for activity $instanceId")
             // 这四个出口都要留 breadcrumb：调用方用 runSafe 包着，异常会被吞，
             // 而 guest 进程的 Timber 在部分 ROM 上不可见 → 只能靠 breadcrumb 判读。
+            // 同时打出传进去的 packageName：若它本身是宿主，guestPackageName 就会错。
             com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
-                .log("wrapActivityContext OK $instanceId (${activity.javaClass.name})")
+                .log("wrapActivityContext OK $instanceId pkg=$packageName base=${currentBase.javaClass.name}")
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Failed to wrap activity context for $instanceId")
             com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
