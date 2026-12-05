@@ -60,17 +60,18 @@ class VirtualCallerResolver(
             cachedSlot = slot
             Timber.tag(TAG).i("Cached guest process slot $slot from process name $name")
         }
+
+        /**
+         * 已缓存的 slot（`-1` = 非 guest 进程或尚未缓存）。**静态可用**。
+         *
+         * 供不持有 `VirtualCallerResolver` 实例的地方（如 `ContainerEvidence`）读取。
+         * 值来自 [cacheProcessSlotFromCurrentName] 在进程改名**之前**抓到的 `:pN`；
+         * 改名之后进程名是纯 guest 包名，**不能**再从进程名解析。
+         */
+        fun cachedSlotOrMinusOne(): Int = cachedSlot ?: -1
     }
 
     fun isGuestProcess(): Boolean = processSlot() >= 0
-
-    /**
-     * 当前进程的 slot（`-1` = 非 guest 进程或尚未缓存）。
-     *
-     * 值来自 [cacheProcessSlotFromCurrentName] 在**改名之前**抓到并缓存的 `:pN`。
-     * 改名之后进程名是纯 guest 包名，**不能**再从进程名解析。
-     */
-    fun currentSlot(): Int = processSlot()
 
     fun currentInstanceId(): String? {
         val slot = processSlot()
