@@ -663,16 +663,7 @@ class VirtualApplicationManager @Inject constructor(
 
     /**
      * 把 legacy 路径反射创建的 guest Application 补进 `ActivityThread.mAllApplications`。
-     *
-     * **为什么需要**：AOSP 的 `LoadedApk.makeApplication()` 里有
-     * `mActivityThread.mAllApplications.add(app)` —— framework 路径的 guest Application
-     * 因此天然在列表里；而 legacy 路径是反射 `new` 的，**不在列表里**。
-     * 后果：`handleLowMemory` / `handleTrimMemory` 通过 `collectComponentCallbacks`
-     * 遍历该列表 → legacy 下的 guest Application **收不到回调**；
-     * 反射读 `mAllApplications` 也只能看到宿主 Application（检测面）。
-     *
-     * **去重**：framework 路径若也走过（`frameworkLoadedApk != null` 时不会进 legacy），
-     * 或用同一实例重复调用 bind，都靠 `===` 判断避免重复 add。
+     * 框架路径无需此步（AOSP 的 `LoadedApk.makeApplication` 已 add）。
      */
     private fun addToAllApplications(application: Application, instanceId: String) {
         try {
