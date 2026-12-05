@@ -3228,7 +3228,16 @@ internal class JobSchedulerProxyHandler(
                 val cause = (t as? java.lang.reflect.InvocationTargetException)?.cause ?: t
                 if (cause is SecurityException) {
                     val d = proxyDefaultFor(method.returnType, method.name)
-                    svcTrace("proxy-default ${method.name} ${method.returnType.simpleName}=$d")
+                    svcTrace(
+                        service = "proxy",
+                        methodName = method.name,
+                        isVirtual = isVirtual,
+                        policy = "default(${method.returnType.simpleName})",
+                        args = args,
+                        result = d,
+                        phase = 1,
+                        error = cause,
+                    )
                     d
                 } else throw cause
             }
