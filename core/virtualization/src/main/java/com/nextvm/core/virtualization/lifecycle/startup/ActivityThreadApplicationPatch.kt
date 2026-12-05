@@ -64,4 +64,51 @@ object ActivityThreadApplicationPatch {
             )
         }
     }
+
+    /**
+     * 给 guest Application 的 `mBase` 换成 `VirtualContext`。
+     *
+     * 为什么需要：`apply()` 只把 `mInitialApplication` / `mBoundApplication.appContext`
+     * 指向 guest Application，但 **Application 自己的 `mBase` 仍是宿主 `ContextImpl`**
+     * （`Application.attach(context)` 时设的）⇒ `application.getPackageName()` 返回**宿主包名**。
+     * SDK 常见写法 `context.getApplicationContext().getPackageName()` 会因此拿到 `com.nextvm.app`。
+     *
+     * 行为影响：`getResources()` 仍走 `VirtualContext.super` → 宿主 ContextImpl（与 wrap 前一致），
+     * 因为 `VirtualContext` 不 override `getResources()`（除非外部 `setGuestResources()`）。
+     */
+    fun wrapBaseContext(
+        application: Application,
+        instanceId: String,
+        packageName: String,
+        sandboxManager: com.nextvm.core.sandbox.SandboxManager,
+    ) {
+        try {
+            val f = android.content.ContextWrapper::class.java.getDeclaredField("mBase")
+            f.isAccessible = true
+            val cur = f.get(application) as? android.content.Context
+            if (cur == null) {
+                GuestBreadcrumb.log("appBase-wr SKIP base-null $instanceId")
+                return
+            }
+            if (cur is com.nextvm.core.sandbox.VirtualContext) {
+                GuestBreadcrumb.log("appBase-wr SKIP already-wrapped $instanceId")
+                return
+            }
+            val vctx = com.nextvm.core.sandbox.VirtualContext(
+                base = cur,
+                instanceId = instanceId,
+                guestPackageName = packageName,
+                sandboxManager = sandboxManager,
+            )
+            // getApplicationContext() 要返回 guest Application 自己（否则回落到宿主 Application）
+            vctx.setGuestApplication(application)
+            f.set(application, vctx)
+            GuestBreadcrumb.log(
+                "appBase-wr OK $instanceId pkg=$packageName appId=${System.identityHashCode(application)} " +
+                    "vctxId=${System.identityHashCode(vctx)}"
+            )
+        } catch (t: Throwable) {
+            GuestBreadcrumb.log("appBase-wr FAILED $instanceId: ${t.javaClass.simpleName}: ${t.message}")
+        }
+    }
 }

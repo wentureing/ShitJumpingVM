@@ -217,7 +217,7 @@ class VirtualApplicationManager @Inject constructor(
                     // v138-appctx：必须早于 registerBreadcrumbCallbacks —— 那里的
                     // WebViewWarmup 会主动预热 WebViewFactory，provider 一旦初始化，
                     // 它看到的 context 就固化了。
-                    patchActivityThreadApplication(fwApp)
+                    patchActivityThreadApplication(fwApp, instanceId, packageName)
                     // v142：规则注册点与生效进程不一致的修复 —— guest 进程补注册
                     registerGuestRedirections(fwApp, instanceId, packageName)
                     // v144：预建目录树，消除启动早期的懒创建竞态
@@ -333,7 +333,7 @@ class VirtualApplicationManager @Inject constructor(
 
             GuestBreadcrumb.attachFile(application.filesDir)
             // v138-appctx：同上，必须早于 registerBreadcrumbCallbacks（WebViewWarmup 会预热）
-            patchActivityThreadApplication(application)
+            patchActivityThreadApplication(application, instanceId, packageName)
             // v142：同上
             registerGuestRedirections(application, instanceId, packageName)
             sandboxManager.ensureAppDirsReady(instanceId, packageName)
@@ -654,8 +654,21 @@ class VirtualApplicationManager @Inject constructor(
         }
     }
 
-    private fun patchActivityThreadApplication(application: android.app.Application) =
+    private fun patchActivityThreadApplication(
+        application: android.app.Application,
+        instanceId: String,
+        packageName: String,
+    ): Unit {
         ActivityThreadApplicationPatch.apply(application)
+        // Application.mBase 也要换成 VirtualContext：否则 application.getPackageName()
+        // 返回宿主（SDK 的 getApplicationContext().getPackageName() 会拿到 com.nextvm.app）。
+        ActivityThreadApplicationPatch.wrapBaseContext(
+            application = application,
+            instanceId = instanceId,
+            packageName = packageName,
+            sandboxManager = sandboxManager,
+        )
+    }
 
     /**
      * Framework-native bind (B2): build the guest's app ContextImpl
@@ -1292,5 +1305,6 @@ private fun loadedApkWitness(loadedApk: Any): String {
         " ai.sourceDir=" + ai?.sourceDir +
         " mApplication=" + appDesc
 }
+
 
 
