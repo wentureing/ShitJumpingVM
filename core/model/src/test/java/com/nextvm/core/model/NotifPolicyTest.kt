@@ -28,19 +28,22 @@ class NotifPolicyTest {
         dir.deleteRecursively()
     }
 
-    /** 首次 load 会生成模板文件，内容与 [NotifPolicy.builtinDefault] 一致。 */
+    /** 首次 load 会生成模板文件；**只写注释与服务清单，不把内置默认落盘**。 */
     @Test
-    fun `load generates template with builtin defaults`() {
+    fun `load generates template without pinning builtin defaults`() {
         NotifPolicy.load(dir)
         val f = File(dir, NotifPolicy.FILE_NAME)
         assertTrue("模板文件应被创建", f.exists())
         val text = f.readText()
         assertTrue(text.contains("[全局]"))
-        assertTrue(text.contains("notification=forward"))
-        assertTrue(text.contains("accessibility=block"))
+        // 服务清单与内置默认只出现在注释里，不作为生效值
+        assertTrue(text.contains("可配服务"))
+        assertTrue(text.contains("内置默认"))
+        // 落盘后查询仍应回落 builtin（不是 global）
+        assertEquals("builtin", NotifPolicy.modeWithSource("com.example.a").second)
     }
 
-    /** 未做任何 per-app / group 配置时，通知走 builtin（forward）。 */
+    /** 未做任何配置时，通知走 builtin（forward）。 */
     @Test
     fun `default notification mode is forward from builtin`() {
         NotifPolicy.load(dir)
@@ -155,7 +158,7 @@ class NotifPolicyTest {
         assertEquals(NotifPolicy.MODE_BLOCK, NotifPolicy.modeOf("com.a"))
     }
 
-    /** 快照里能区分"显式配置"与"内置默认"。 */
+    /** 快照里能区分"显式配置"与"内置默认"（后者只出现在注释里）。 */
     @Test
     fun `snapshot distinguishes explicit from builtin`() {
         NotifPolicy.load(dir)
@@ -163,6 +166,7 @@ class NotifPolicyTest {
         val s = NotifPolicy.snapshot()
         assertTrue(s.contains("app:com.a"))
         assertTrue(s.contains("notification=block"))
+        // 未显式配置的服务在快照里标 builtin:
         assertTrue(s.contains("builtin:"))
     }
 }

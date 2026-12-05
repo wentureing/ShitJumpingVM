@@ -238,9 +238,12 @@ object NotifPolicy {
         appendLine("# 说明见 docs/设计/设计-系统服务代理的欺骗策略.md")
         appendLine("# forward = 转发给系统（用宿主身份）；block = 本地拒绝（不转发，答默认值）")
         appendLine("# 优先级：应用单独 > 配置组 > 全局 > 内置默认")
+        appendLine("# 本段留空 = 全部走内置默认（改代码里的 builtinDefault 会立即影响未配置的 guest）")
         appendLine()
         appendLine("[全局]")
-        KNOWN_SERVICES.forEach { appendLine("$it=${globalModes[it] ?: builtinDefault(it)}") }
+        appendLine("# 可配服务：${KNOWN_SERVICES.joinToString(", ")}")
+        appendLine("# 内置默认：${KNOWN_SERVICES.joinToString(", ") { "$it=${builtinDefault(it)}" }}")
+        globalModes.entries.sortedBy { it.key }.forEach { appendLine("${it.key}=${it.value}") }
         appendLine()
         groups.entries.sortedBy { it.key }.forEach { (name, g) ->
             appendLine("[组-$name]")
@@ -255,14 +258,20 @@ object NotifPolicy {
         }
     }
 
+    /**
+     * 首次生成模板：**只写注释与服务清单，不写具体值**。
+     *
+     * 为什么不能把 [builtinDefault] 落盘：那样以后改代码里的默认值，对已生成的 conf 不生效
+     * （用户看到的仍是旧值，且分不清"我配的"还是"代码默认"）。
+     * 留空 ⇒ 查询时 `modeWithSource` 回落 `builtin`，语义清晰。
+     */
     private fun writeTemplate(f: File) {
-        KNOWN_SERVICES.forEach { globalModes[it] = builtinDefault(it) }
         storeFile = f
         try {
             f.parentFile?.mkdirs()
             f.writeText(render())
         } catch (t: Throwable) {
-            // 生成失败也保留内存态
+            // 生成失败也保留内存态（全走 builtinDefault）
         }
     }
 }
