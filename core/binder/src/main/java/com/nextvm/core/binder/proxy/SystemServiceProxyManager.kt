@@ -1010,8 +1010,42 @@ internal class NotificationManagerProxyHandler(
             val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
             newArgs[2] = "${instanceId ?: "v"}_$originalTag"
         }
+        // PendingIntent 无害空值：通知的 pkg 已改成宿主，但 Notification 内部的
+        // contentIntent/deleteIntent/fullScreenIntent 仍指向 guest 的组件 ——
+        // NotificationManagerService 会校验「通知包 == PendingIntent 创建者包」，
+        // 不一致又是一次"半吊子"（同 Shortcut）。当前阶段按用户决策**置空**：
+        // 通知照常显示，只是点击不响应（比崩掉好）。要做"点击能打开"需重包 PendingIntent，
+        // 见 docs/设计/设计-系统服务代理的欺骗策略.md §1.6。
+        if (args.size > 4 && args[4] is android.app.Notification) {
+            try {
+                val n = args[4] as android.app.Notification
+                clearPendingIntents(n)
+            } catch (t: Throwable) {
+                Timber.tag(TAG).d("clearPendingIntents failed: ${t.javaClass.simpleName}")
+            }
+        }
 
         return method.invoke(original, *newArgs)
+    }
+
+    /** 把 Notification 的三个 PendingIntent 字段置空（无害但会失去点击响应）。 */
+    private fun clearPendingIntents(n: android.app.Notification) {
+        var cleared = 0
+        for (name in arrayOf("contentIntent", "deleteIntent", "fullScreenIntent")) {
+            val f = runCatching { android.app.Notification::class.java.getField(name) }.getOrNull()
+                ?: runCatching {
+                    android.app.Notification::class.java.getDeclaredField(name)
+                        .also { it.isAccessible = true }
+                }.getOrNull()
+                ?: continue
+            if (f.get(n) != null) {
+                f.set(n, null)
+                cleared++
+            }
+        }
+        if (cleared > 0) {
+            Timber.tag(TAG).d("Cleared $cleared PendingIntent(s) from guest notification")
+        }
     }
 
     private fun handleCancelNotification(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
@@ -2893,6 +2927,10 @@ internal class JobSchedulerProxyHandler(
     /**
      * Device policy proxy — prevent guest apps from calling device admin APIs.
      */
+    /**
+     * DevicePolicy proxy — **容器内部拒绝**，永不转发（guest 不是设备管理员）。
+     * 策略见 `docs/设计/设计-系统服务代理的欺骗策略.md` §2。
+     */
     private fun installDevicePolicyProxy(context: Context) {
         installViaServiceManagerCache(
             SERVICE_DEVICE_POLICY,
@@ -2901,19 +2939,12 @@ internal class JobSchedulerProxyHandler(
             object : BaseServiceProxy(original, this) {
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
                     if (!isVirtual) return invokeOriginal(method, args)
-                    // Block device policy modifications from virtual apps
                     return when (method.name) {
-                        "isDeviceOwnerApp", "isProfileOwnerApp" -> false
-                        "getActiveAdmins" -> emptyList<Any>()
-                        "hasGrantedPolicy" -> false
-                        else -> {
-                            try { invokeOriginal(method, args) }
-                            catch (e: Exception) {
-                                val cause = if (e is java.lang.reflect.InvocationTargetException) e.cause else e
-                                if (cause is SecurityException) null
-                                else throw e
-                            }
-                        }
+                        "isDeviceOwnerApp", "isProfileOwnerApp", "isAdminActive",
+                        "hasGrantedPolicy", "isManagedProfile", "isDeviceProvisioned" -> false
+                        "getActiveAdmins", "getDeviceOwnerComponent", "getProfileOwner" -> null
+                        "getPasswordQuality", "getPasswordMinimumLength", "getPasswordMinimumLetters" -> 0
+                        else -> proxyDefaultFor(method.returnType, method.name)
                     }
                 }
             }
@@ -2921,7 +2952,10 @@ internal class JobSchedulerProxyHandler(
     }
 
     /**
-     * Accessibility service proxy — pass through with package name rewrite.
+     * Accessibility service proxy — **容器内部拒绝**，永不转发。
+     *
+     * guest 自己不是无障碍服务，转发只会换来 SecurityException 与 null 拆箱 NPE。
+     * 策略见 `docs/设计/设计-系统服务代理的欺骗策略.md` §2。
      */
     private fun installAccessibilityProxy(context: Context) {
         installViaServiceManagerCache(
@@ -2930,28 +2964,26 @@ internal class JobSchedulerProxyHandler(
         ) { original ->
             object : BaseServiceProxy(original, this) {
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-                    // Rewrite package names in args, pass through
-                    if (isVirtual && args != null) {
-                        val newArgs = args.toMutableList().toTypedArray()
-                        for (i in newArgs.indices) {
-                            if (newArgs[i] is String && manager.isVirtualPackage(newArgs[i] as String)) {
-                                newArgs[i] = VirtualConstants.HOST_PACKAGE
-                            }
-                        }
-                        return try { method.invoke(original, *newArgs) }
-                        catch (e: Exception) {
-                            val cause = if (e is java.lang.reflect.InvocationTargetException) e.cause else e
-                            if (cause is SecurityException) null else throw e
-                        }
+                    if (!isVirtual) return invokeOriginal(method, args)
+                    return when (method.name) {
+                        "addClient" -> 0                 // int：0 = 无效 client id
+                        "removeClient" -> true
+                        "sendAccessibilityEvent" -> true // 假装事件已投递
+                        "isTouchExplorationEnabled" -> false
+                        "getInstalledAccessibilityServiceList" -> emptyList<Any>()
+                        "getEnabledAccessibilityServiceList" -> emptyList<Any>()
+                        "getAccessibilityServiceList" -> emptyList<Any>()
+                        "interpolate" -> null
+                        else -> proxyDefaultFor(method.returnType, method.name)
                     }
-                    return invokeOriginal(method, args)
                 }
             }
         }
     }
 
     /**
-     * Media session proxy — manage audio focus per virtual app.
+     * Media session proxy — **只让 createSession 通过**（否则播放器用不了），
+     * 控制类方法本地答默认值。策略见 `docs/设计/设计-系统服务代理的欺骗策略.md` §3。
      */
     private fun installMediaSessionProxy(context: Context) {
         installViaServiceManagerCache(
@@ -2961,21 +2993,32 @@ internal class JobSchedulerProxyHandler(
             object : BaseServiceProxy(original, this) {
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
                     if (!isVirtual) return invokeOriginal(method, args)
-                    // Rewrite package names for session creation
-                    if (args != null) {
-                        val newArgs = args.toMutableList().toTypedArray()
-                        for (i in newArgs.indices) {
-                            if (newArgs[i] is String && manager.isVirtualPackage(newArgs[i] as String)) {
-                                newArgs[i] = VirtualConstants.HOST_PACKAGE
+                    return when (method.name) {
+                        // 创建会话必须转发：不转发则 MediaSession 建不起来、播放器拿不到 MediaController。
+                        "createSession" -> {
+                            if (args == null) {
+                                invokeOriginal(method, args)
+                            } else {
+                                val newArgs = args.toMutableList().toTypedArray()
+                                for (i in newArgs.indices) {
+                                    if (newArgs[i] is String && manager.isVirtualPackage(newArgs[i] as String)) {
+                                        newArgs[i] = VirtualConstants.HOST_PACKAGE
+                                    }
+                                }
+                                try {
+                                    method.invoke(original, *newArgs)
+                                } catch (e: Exception) {
+                                    val cause = if (e is java.lang.reflect.InvocationTargetException) e.cause else e
+                                    if (cause is SecurityException) null else throw e
+                                }
                             }
                         }
-                        return try { method.invoke(original, *newArgs) }
-                        catch (e: Exception) {
-                            val cause = if (e is java.lang.reflect.InvocationTargetException) e.cause else e
-                            if (cause is SecurityException) null else throw e
-                        }
+                        // 控制类：本地答，不影响播放
+                        "isGlobalPriorityActive" -> false
+                        "setVolumeTo" -> 0
+                        "adjustVolume", "dispatchMediaKeyEvent", "dispatchMediaKeyEventToSessionAsSystemService" -> null
+                        else -> proxyDefaultFor(method.returnType, method.name)
                     }
-                    return invokeOriginal(method, args)
                 }
             }
         }
@@ -3130,7 +3173,8 @@ internal class JobSchedulerProxyHandler(
     }
 
     /**
-     * Wallpaper service proxy — allow guest apps to get wallpaper info.
+     * Wallpaper service proxy — **容器内部拒绝**，永不转发。
+     * 策略见 `docs/设计/设计-系统服务代理的欺骗策略.md` §2。
      */
     private fun installWallpaperProxy(context: Context) {
         installViaServiceManagerCache(
@@ -3141,17 +3185,14 @@ internal class JobSchedulerProxyHandler(
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
                     if (!isVirtual) return invokeOriginal(method, args)
                     return when (method.name) {
-                        "setWallpaper", "setWallpaperComponent" -> {
+                        "isWallpaperSupported", "isSetWallpaperAllowed" -> false
+                        "getWallpaperIdForUser" -> -1
+                        "getWallpaper" -> null          // 对象：null = 没有壁纸，合法
+                        "setWallpaper", "setWallpaperComponent", "clearWallpaper" -> {
                             Timber.tag(TAG).d("Blocked wallpaper change from virtual app")
                             null
                         }
-                        else -> {
-                            try { invokeOriginal(method, args) }
-                            catch (e: Exception) {
-                                val cause = if (e is java.lang.reflect.InvocationTargetException) e.cause else e
-                                if (cause is SecurityException) null else throw e
-                            }
-                        }
+                        else -> proxyDefaultFor(method.returnType, method.name)
                     }
                 }
             }
@@ -3178,7 +3219,19 @@ internal class JobSchedulerProxyHandler(
             }
 
             val isVirtual = manager.isVirtualApp(android.os.Process.myPid())
-            return handleMethod(method, args, isVirtual)
+            // 统一兜底：handleMethod 内部各分支的 catch 可能仍有漏网的 SecurityException，
+            // 而它一旦冒到 AIDL 调用方，primitive 返回类型会被拆箱成 NPE 杀进程
+            // （yespdf 的 ShortcutManager.setDynamicShortcuts 实测）。这里按返回类型给默认值。
+            return try {
+                handleMethod(method, args, isVirtual)
+            } catch (t: Throwable) {
+                val cause = (t as? java.lang.reflect.InvocationTargetException)?.cause ?: t
+                if (cause is SecurityException) {
+                    val d = proxyDefaultFor(method.returnType, method.name)
+                    svcTrace("proxy-default ${method.name} ${method.returnType.simpleName}=$d")
+                    d
+                } else throw cause
+            }
         }
 
         abstract fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any?
@@ -3229,6 +3282,30 @@ internal class JobSchedulerProxyHandler(
 // exactly here).
 private const val SVC_TRACE_MAX = 400
 private val svcTraceCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+/**
+ * 代理答不出时按 AIDL 返回类型给默认值。**primitive 绝不返回 null**
+ * （否则调用方如 `ShortcutManager` 拆箱时 NPE，直接杀掉进程）。
+ *
+ * "登记/发布"类方法答 `true`（骗过 guest 让它不重试），"查询/判定"类答 `false`。
+ * 详见 `docs/设计/设计-系统服务代理的欺骗策略.md` §4。
+ */
+internal fun proxyDefaultFor(returnType: Class<*>, methodName: String): Any? = when (returnType) {
+    java.lang.Boolean.TYPE ->
+        methodName.startsWith("set") || methodName.startsWith("add") ||
+            methodName.startsWith("update") || methodName.startsWith("send") ||
+            methodName.startsWith("register") || methodName.startsWith("post") ||
+            methodName.startsWith("put") || methodName.startsWith("remove") ||
+            methodName.startsWith("cancel") || methodName.startsWith("request")
+    java.lang.Integer.TYPE -> 0
+    java.lang.Long.TYPE -> 0L
+    java.lang.Float.TYPE -> 0f
+    java.lang.Double.TYPE -> 0.0
+    java.lang.Short.TYPE -> 0.toShort()
+    java.lang.Byte.TYPE -> 0.toByte()
+    java.lang.Character.TYPE -> 0.toChar()
+    else -> null
+}
 
 internal fun svcTrace(
     service: String,
