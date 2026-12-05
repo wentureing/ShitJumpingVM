@@ -300,11 +300,8 @@ class VirtualApplicationManager @Inject constructor(
             record.state = ApplicationState.ATTACHED
             Timber.tag(TAG).d("Application.attachBaseContext() complete")
 
-            // legacy 路径的 guest Application 是我们反射 new 的，**不在**
-            // ActivityThread.mAllApplications 里（framework 路径由
-            // LoadedApk.makeApplication 自动 `mAllApplications.add(app)`）。
-            // 不补进去的话：handleLowMemory / handleTrimMemory 遍历不到它
-            // （AOSP 的 collectComponentCallbacks 走的就是这个列表）。
+            // legacy 的 Application 是反射 new 的，不在 ActivityThread.mAllApplications 里
+            // （framework 路径由 makeApplication 自动 add）。
             addToAllApplications(application, instanceId)
 
             // Step 4.5: Patch LoadedApk.mApplication to the guest Application.
@@ -843,25 +840,9 @@ class VirtualApplicationManager @Inject constructor(
                 }
             }
 
-            // CRITICAL ORDER: wrap Application.mBase into VirtualContext **here**,
-            // i.e. AFTER makeApplication/injectResources but BEFORE initContentProviders
-            // and callApplicationOnCreate below.
-            //
-            // 为什么必须在这一步：
-            //   1) makeApplication 用**宿主的** LoadedApk 造 Application，其 mBase 是宿主的
-            //      ContextImpl ⇒ application.getPackageName() 返回宿主；
-            //   2) initContentProviders（Provider.onCreate）与 callApplicationOnCreate
-            //      都在下面执行，它们拿到的 context 就是 Application 本身
-            //      （Provider.getContext() == Application，见 AOSP installContentProviders）；
-            //   3) 之前 wrap 在 bindViaFrameworkLoadedApk **返回之后**（L220），
-            //      ⇒ Provider.onCreate / Application.onCreate 期间 getPackageName() 是宿主
-            //      （v204 实测：Provider 入口的 J26 用宿主路径 → 假 ok）。
-            //
-            // 放在 injectResourcesIntoContext 之后是安全的：VirtualContext 不 override
-            // getResources()，仍走 super → 同一个 ContextImpl，已注入的 guest Resources 不丢。
-            //
-            // legacy 路径不需要这一步：它的 attachBaseContext(application, virtualContext)
-            // 直接把 mBase 设成 VirtualContext。
+            // wrap Application.mBase；必须在下方的 initContentProviders 与
+            // callApplicationOnCreate 之前（Provider.getContext() == Application）。
+            // 详见 docs/代码镜像/.../ActivityThreadApplicationPatch.md 「约束与坑」。
             ActivityThreadApplicationPatch.wrapBaseContext(
                 application = application,
                 instanceId = instanceId,
