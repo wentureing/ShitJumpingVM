@@ -482,6 +482,12 @@ class VirtualEngine @Inject constructor(
                 activityThreadHook.install()
             }
 
+            // Step 15.5: 补装 deferred proxy（`NotificationManager.sService` 在 init 时常常还是 null，
+            // 会被登记成 deferred）。**这一步必须在 early 阶段做**：
+            // `installDeferredProxies()` 原先只在 `launch()` 里调，而 launch 跑在容器主进程，
+            // 每个 guest 进程自己从来不会补装 —— 结果 guest 的通知代理永远没装。
+            timedStep("step15_5.deferred") { systemServiceProxyManager.installDeferredProxies() }
+
             // 方案 B 的第一阶段到此为止：诊断 + Step 1-15（实测约 72 ms）已在本次调用内完成，
             // 状态停在 INITIALIZING（`initializeRest()` 会把它推到 READY）。
             if (stopAfterEarly) {

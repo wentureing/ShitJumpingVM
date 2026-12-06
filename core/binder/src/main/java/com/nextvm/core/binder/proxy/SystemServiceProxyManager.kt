@@ -663,15 +663,22 @@ class SystemServiceProxyManager @Inject constructor() {
                 val retryOriginal = sServiceField.get(null)
                 if (retryOriginal == null) {
                     Timber.tag(TAG).d("NotificationManager.sService deferred — will proxy on first use")
-                    // Register for deferred proxy installation
-                    deferredProxies["notification"] = Runnable {
+                    // Register for deferred proxy installation.
+                    // **返回 Boolean**：只有真的装上才允许从 deferredProxies 移除，
+                    // 否则"sService 仍是 null"这一趟会把机会永久丢掉（guest 进程尤其明显：
+                    // installDeferredProxies 原先只在 launch() 里调，而 launch 跑在容器主进程）。
+                    deferredProxies["notification"] = {
                         try {
                             val svc = sServiceField.get(null)
                             if (svc != null) {
                                 installNotificationProxyInternal(sServiceField, svc)
+                                true
+                            } else {
+                                false
                             }
                         } catch (e: Exception) {
                             Timber.tag(TAG).w("Deferred notification proxy failed: ${e.message}")
+                            false
                         }
                     }
                     return
@@ -685,21 +692,35 @@ class SystemServiceProxyManager @Inject constructor() {
         }
     }
 
-    /** Deferred proxy installations for services that lazy-init their binders */
-    private val deferredProxies = mutableMapOf<String, Runnable>()
+    /**
+     * Deferred proxy 安装器：**返回 `true` 才表示"这次真的装上了"**。
+     *
+     * 返回 `false` 的会被保留，等下一次调用再试（例如 `NotificationManager.sService` 还没初始化）。
+     */
+    private val deferredProxies = mutableMapOf<String, () -> Boolean>()
 
     /**
-     * Try to install any deferred proxies. Should be called periodically
-     * or when a virtual app first starts.
+     * 尝试安装所有 deferred proxy。**装成功才移除**（返回 `false` 的留到下次）。
+     *
+     * 调用点：
+     * - `VirtualEngine.launch()` 第 8.5 步（覆盖主进程）
+     * - `VirtualEngine.initialize()` 末尾（**覆盖每个 guest 进程** —— 这是 guest 里
+     *   `NotificationManager.sService` 还是 null 时唯一能补装的机会）
      */
     fun installDeferredProxies() {
-        val iterator = deferredProxies.iterator()
-        while (iterator.hasNext()) {
-            val entry = iterator.next()
-            try {
-                entry.value.run()
-                iterator.remove()
-            } catch (_: Exception) {}
+        if (deferredProxies.isEmpty()) return
+        val done = mutableListOf<String>()
+        for ((name, installer) in deferredProxies) {
+            val ok = try {
+                installer()
+            } catch (_: Exception) {
+                false
+            }
+            if (ok) done.add(name)
+        }
+        done.forEach { deferredProxies.remove(it) }
+        if (done.isNotEmpty()) {
+            Timber.tag(TAG).i("Deferred proxies installed: $done")
         }
     }
 
