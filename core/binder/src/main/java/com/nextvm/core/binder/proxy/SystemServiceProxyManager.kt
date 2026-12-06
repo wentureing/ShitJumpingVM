@@ -312,7 +312,60 @@ class SystemServiceProxyManager @Inject constructor() {
     /**
      * Check if a package is virtual.
      */
-    fun isVirtualPackage(packageName: String): Boolean = virtualPackages.contains(packageName)
+    /**
+     * 这个包名是不是"当前 guest 的包名"。
+     *
+     * **原实现只看 `virtualPackages`，而那个集合永远是空的** ——
+     * `SystemServiceProxyManager.registerVirtualApp` 从未被任何地方调用
+     * （`VirtualEngine` 调的是 `binderProxyManager.registerVirtualApp`，是另一个类）。
+     * ⇒ 任何 `isVirtualPackage` gate 永远不通过，通知/媒体等代理的包名改写从未生效。
+     * 这正是 v112 注释里写的 "virtualPackages is never filled either"。
+     *
+     * **修复**：集合仍先查（若将来有人填就能命中），未命中时退回到**进程名判断**
+     * （guest 进程名已被 `setArgV0` 改成 guest 包名；容器主进程名是宿主，故返回 false）。
+     */
+    fun isVirtualPackage(packageName: String): Boolean {
+        if (virtualPackages.contains(packageName)) return true
+        val self = currentGuestPackage() ?: return false
+        return packageName == self
+    }
+
+    /**
+     * 当前进程的 guest 包名（非 guest 进程返回 null）。
+     *
+     * 可靠来源：guest 进程名已被 `setArgV0` 改成 guest 包名
+     * （见 `docs/架构/架构-进程名与包名身份模型.md` §二）。
+     */
+    fun currentGuestPackage(): String? {
+        val name = currentProcessName() ?: return null
+        if (name == VirtualConstants.HOST_PACKAGE) return null
+        // 子进程形如 `<pkg>:suffix`，取段前
+        val pkg = name.substringBefore(':')
+        return pkg.ifEmpty { null }
+    }
+
+    /** `Application.getProcessName()` 是 API 28+；26/27 走 `ActivityThread.currentProcessName()` 反射。 */
+    private fun currentProcessName(): String? = runCatching {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            android.app.Application.getProcessName()
+        } else {
+            val at = Class.forName("android.app.ActivityThread")
+            val m = at.getDeclaredMethod("currentProcessName")
+            m.isAccessible = true
+            m.invoke(null) as? String
+        }
+    }.getOrNull()
+
+    /**
+     * 把"当前 guest 的包名"改写成宿主；其它字符串原样返回。
+     *
+     * 替代 `if (isVirtualPackage(s)) s = HOST_PACKAGE` 的旧写法。
+     */
+    fun rewriteSelfPackage(s: String?): String? {
+        if (s == null) return null
+        val self = currentGuestPackage() ?: return s
+        return if (s == self) VirtualConstants.HOST_PACKAGE else s
+    }
 
     /**
      * Get device profile for a specific instance.
