@@ -1,7 +1,6 @@
 package com.nextvm.core.hook
 
 import timber.log.Timber
-import java.lang.reflect.Method
 import javax.inject.Inject
 import javax.inject.Singleton
 

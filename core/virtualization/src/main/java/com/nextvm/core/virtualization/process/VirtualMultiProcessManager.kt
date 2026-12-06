@@ -1,12 +1,7 @@
 package com.nextvm.core.virtualization.process
 
 import android.app.ActivityManager
-import android.content.ComponentName
 import android.content.Context
-import android.os.Process
-import com.nextvm.core.common.AndroidCompat
-import com.nextvm.core.common.findField
-import com.nextvm.core.common.runSafe
 import com.nextvm.core.model.VmResult
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap

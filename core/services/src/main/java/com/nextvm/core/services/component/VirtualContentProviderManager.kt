@@ -8,9 +8,6 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
-import com.nextvm.core.common.findField
-import com.nextvm.core.common.findMethod
-import com.nextvm.core.common.runSafe
 import timber.log.Timber
 import java.io.FileNotFoundException
 import java.util.concurrent.ConcurrentHashMap

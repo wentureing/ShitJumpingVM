@@ -2,10 +2,8 @@ package com.nextvm.core.services.network
 
 import android.content.Context
 import android.net.ConnectivityManager
-import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.os.Build
 import com.nextvm.core.common.AndroidCompat
 import com.nextvm.core.model.NetworkPolicy
 import com.nextvm.core.model.VmResult

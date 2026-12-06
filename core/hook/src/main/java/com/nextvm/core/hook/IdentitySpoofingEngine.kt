@@ -2,14 +2,10 @@ package com.nextvm.core.hook
 
 import android.content.Context
 import android.os.Build
-import com.nextvm.core.common.AndroidCompat
 import com.nextvm.core.common.findField
 import com.nextvm.core.common.removeFinalModifier
-import com.nextvm.core.common.runSafe
 import com.nextvm.core.model.DeviceProfile
 import timber.log.Timber
-import java.lang.reflect.Field
-import java.lang.reflect.Modifier
 import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton

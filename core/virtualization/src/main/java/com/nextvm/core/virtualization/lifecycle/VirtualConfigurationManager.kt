@@ -1,13 +1,8 @@
 package com.nextvm.core.virtualization.lifecycle
 
 import android.app.Activity
-import android.content.ComponentCallbacks2
 import android.content.Context
-import android.content.pm.ActivityInfo
 import android.content.res.Configuration
-import android.os.Build
-import android.view.Surface
-import com.nextvm.core.common.AndroidCompat
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject

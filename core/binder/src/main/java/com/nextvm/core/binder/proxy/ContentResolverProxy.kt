@@ -5,12 +5,8 @@ import android.content.Context
 import android.database.Cursor
 import android.net.Uri
 import com.nextvm.core.common.findField
-import com.nextvm.core.common.runSafe
 import com.nextvm.core.model.VirtualConstants
 import timber.log.Timber
-import java.lang.reflect.InvocationHandler
-import java.lang.reflect.Method
-import java.lang.reflect.Proxy
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -36,14 +32,25 @@ class ContentResolverProxy @Inject constructor() {
         // Common content authority prefixes
         private const val AUTHORITY_SETTINGS = "settings"
         private const val AUTHORITY_MEDIA = "media"
+
+        // 以下 8 个常量**当前未被使用**，是为"未来的 ContentProvider 拦截"预留的：
+        // 联系人 / 日历 / 下载 / 电话 四类 authority，以及 Settings 的 secure/system/global 三个 URI。
+        // 用户 2026-12-06 明确："未来可能有用，注释标注，豁免检查" —— 不删，detekt 豁免。
+        @Suppress("UnusedPrivateProperty")
         private const val AUTHORITY_CONTACTS = "com.android.contacts"
+        @Suppress("UnusedPrivateProperty")
         private const val AUTHORITY_CALENDAR = "com.android.calendar"
+        @Suppress("UnusedPrivateProperty")
         private const val AUTHORITY_DOWNLOADS = "downloads"
+        @Suppress("UnusedPrivateProperty")
         private const val AUTHORITY_TELEPHONY = "telephony"
 
-        // Settings URIs
+        // Settings URIs（同上，预留）
+        @Suppress("UnusedPrivateProperty")
         private val URI_SETTINGS_SECURE = Uri.parse("content://settings/secure")
+        @Suppress("UnusedPrivateProperty")
         private val URI_SETTINGS_SYSTEM = Uri.parse("content://settings/system")
+        @Suppress("UnusedPrivateProperty")
         private val URI_SETTINGS_GLOBAL = Uri.parse("content://settings/global")
     }
 

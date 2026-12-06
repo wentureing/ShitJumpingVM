@@ -3,22 +3,12 @@ package com.nextvm.core.hook
 import com.nextvm.core.common.DebugFlags
 import com.nextvm.core.common.DebugTrace
 import android.content.Context
-import com.nextvm.core.common.AndroidCompat
-import com.nextvm.core.common.findField
-import com.nextvm.core.common.runSafe
 import com.nextvm.core.model.PathKind
 import com.nextvm.core.model.PathKinds
 import com.nextvm.core.model.RedirectOwner
 import com.nextvm.core.model.VirtualConstants
 import timber.log.Timber
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.io.InputStream
-import java.lang.reflect.InvocationHandler
-import java.lang.reflect.Method
-import java.lang.reflect.Proxy
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 

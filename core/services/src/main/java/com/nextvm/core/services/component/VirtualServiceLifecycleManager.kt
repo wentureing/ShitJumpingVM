@@ -1,13 +1,11 @@
 package com.nextvm.core.services.component
 
 import android.app.Service
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.IBinder
 import com.nextvm.core.common.findField
 import com.nextvm.core.common.findMethod
-import com.nextvm.core.common.runSafe
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject

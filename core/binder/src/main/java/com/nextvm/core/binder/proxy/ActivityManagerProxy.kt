@@ -5,7 +5,6 @@ import android.content.ContentProvider
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ProviderInfo
-import android.os.Bundle
 import android.provider.Settings
 import com.nextvm.core.common.diagnostics.DiagFiles
 import com.nextvm.core.common.diagnostics.DiagOutput

@@ -1,7 +1,6 @@
 package com.nextvm.core.virtualization.engine
 
 import com.nextvm.core.common.findField
-import com.nextvm.core.common.runSafe
 import timber.log.Timber
 
 /**

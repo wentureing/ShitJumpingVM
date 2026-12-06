@@ -20,7 +20,6 @@ import com.nextvm.core.virtualization.diag.ContainerSelfCheck
 import com.nextvm.core.virtualization.diag.SelfCheckRequest
 import com.nextvm.core.virtualization.diag.PathProbe
 import com.nextvm.core.framework.parsing.FrameworkApkParser
-import com.nextvm.core.framework.parsing.FullPackageInfo
 import com.nextvm.core.hook.AntiDetectionEngine
 import com.nextvm.core.hook.JavaIoHooks
 import com.nextvm.core.hook.IdentitySpoofingEngine

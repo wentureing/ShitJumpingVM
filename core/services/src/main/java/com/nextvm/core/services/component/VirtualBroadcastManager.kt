@@ -11,7 +11,6 @@ import com.nextvm.core.common.runSafe
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.PriorityBlockingQueue
 import javax.inject.Inject
 import javax.inject.Singleton
 

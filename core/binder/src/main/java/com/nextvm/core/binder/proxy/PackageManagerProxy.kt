@@ -9,7 +9,6 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.ActivityInfo
 import android.content.pm.ProviderInfo
 import android.content.pm.ServiceInfo
-import android.content.pm.ResolveInfo
 import com.nextvm.core.apk.ApkManifestExtractor
 import com.nextvm.core.binder.VirtualCallerResolver
 import com.nextvm.core.model.GmsServiceRouter

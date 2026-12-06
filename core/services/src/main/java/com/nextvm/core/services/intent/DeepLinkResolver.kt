@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
-import android.os.Build
 import com.nextvm.core.common.AndroidCompat
 import com.nextvm.core.model.VirtualApp
 import timber.log.Timber

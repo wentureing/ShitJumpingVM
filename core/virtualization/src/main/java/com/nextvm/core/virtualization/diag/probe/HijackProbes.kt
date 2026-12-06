@@ -1,7 +1,6 @@
 package com.nextvm.core.virtualization.diag.probe
 
 import com.nextvm.core.virtualization.diag.fieldOf
-import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
 import timber.log.Timber
 import java.io.File
 

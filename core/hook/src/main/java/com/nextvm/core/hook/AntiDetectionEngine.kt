@@ -1,18 +1,13 @@
 package com.nextvm.core.hook
 
-import android.content.Context
-import android.content.pm.PackageInfo
-import android.content.pm.Signature
 import android.os.Build
 import com.nextvm.core.common.AndroidCompat
 import com.nextvm.core.common.findField
-import com.nextvm.core.common.findMethod
 import com.nextvm.core.common.removeFinalModifier
 import com.nextvm.core.common.runSafe
 import com.nextvm.core.model.VirtualConstants
 import timber.log.Timber
 import java.io.File
-import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
