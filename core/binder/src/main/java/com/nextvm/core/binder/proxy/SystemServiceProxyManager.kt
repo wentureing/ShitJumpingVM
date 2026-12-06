@@ -286,28 +286,38 @@ class SystemServiceProxyManager @Inject constructor() {
     }
 
     /**
-     * Check if the calling PID belongs to a virtual app.
+     * 调用方（pid）是不是虚拟 app。
+     *
+     * **`pidToInstance` 从未被填**（`registerProcessPid` 无调用者，见 `ShortcutProbe` 的注释），
+     * 所以集合查不到任何东西；本进程调用时退回**自进程判定**（与 [isVirtualPackage] 同一口径）。
+     * 跨进程（`callingPid != myPid`）仍依赖该表，当前恒 false。
      */
     fun isVirtualCall(callingPid: Int): Boolean {
-        return pidToInstance.containsKey(callingPid)
+        if (pidToInstance.containsKey(callingPid)) return true
+        if (callingPid != android.os.Process.myPid()) return false
+        return currentGuestPackage() != null
     }
 
     /**
-     * Check if a call originates from a virtual app, using both PID check
-     * and argument-based detection. In single-process architecture where all
-     * virtual apps share the host PID, the PID check alone isn't sufficient.
-     * This also checks if any String argument is a known virtual package name.
+     * 调用方是不是虚拟 app（pid 判定 + 参数字符串兜底）。
+     *
+     * 参数兜底同样补上"等于当前 guest 包名"——`virtualPackages` 是空表。
      */
     fun isVirtualCallOrArgs(callingPid: Int, args: Array<out Any>?): Boolean {
-        if (pidToInstance.containsKey(callingPid)) return true
+        if (isVirtualCall(callingPid)) return true
         if (args == null) return false
-        return args.any { it is String && virtualPackages.contains(it) }
+        val self = currentGuestPackage()
+        return args.any { it is String && (virtualPackages.contains(it) || it == self) }
     }
 
     /**
-     * Get instance ID for a calling PID.
+     * pid → instanceId。本进程返回 [currentGuestPackage]（`pidToInstance` 为空表）。
+     *
+     * 注意：返回的是**包名**而非 `<pkg>_<ts>`；单实例下两者等价，多实例恢复时改用
+     * `VirtualCallerResolver.currentInstanceId()`。
      */
-    fun getInstanceForPid(pid: Int): String? = pidToInstance[pid]
+    fun getInstanceForPid(pid: Int): String? =
+        if (pid == android.os.Process.myPid()) currentGuestPackage() else pidToInstance[pid]
 
     /**
      * Check if a package is virtual.
@@ -1118,7 +1128,7 @@ internal class NotificationManagerProxyHandler(
         // Prefix the tag with the virtual package for isolation
         if (args.size > 2 && args[2] is String?) {
             val originalTag = args[2] as? String ?: ""
-            val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+            val instanceId = manager.currentGuestPackage()
             newArgs[2] = "${instanceId ?: "v"}_$originalTag"
         }
         // PendingIntent 无害空值：通知的 pkg 已改成宿主，但 Notification 内部的
@@ -1173,7 +1183,7 @@ internal class NotificationManagerProxyHandler(
         // Prefix tag
         if (args.size > 1 && args[1] is String?) {
             val tag = args[1] as? String ?: ""
-            val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+            val instanceId = manager.currentGuestPackage()
             newArgs[1] = "${instanceId ?: "v"}_$tag"
         }
 
@@ -1190,7 +1200,7 @@ internal class NotificationManagerProxyHandler(
         if (!isVirtual || args == null) return invokeOriginalSafe(method, args)
 
         val newArgs = args.toMutableList().toTypedArray()
-        val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+        val instanceId = manager.currentGuestPackage()
 
         // Rewrite package name in first arg
         if (args.isNotEmpty() && args[0] is String) {
@@ -1752,7 +1762,7 @@ internal class AlarmManagerProxyHandler(
     private fun handleSetAlarm(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
         if (!isVirtual || args == null) return invokeOriginal(method, args)
 
-        val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+        val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
             // Track the PendingIntent for later cancellation
             val piArg = args.lastOrNull()
@@ -1768,7 +1778,7 @@ internal class AlarmManagerProxyHandler(
     private fun handleCancelAlarm(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
         if (!isVirtual || args == null) return invokeOriginal(method, args)
 
-        val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+        val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
             val piArg = args.firstOrNull()
             if (piArg != null) {
@@ -1839,7 +1849,7 @@ internal class ClipboardManagerProxyHandler(
     private fun handleSetPrimaryClip(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
         if (!isVirtual || args == null) return invokeOriginal(method, args)
 
-        val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+        val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
             // Store clip data in isolated per-instance storage
             val clipData = args.firstOrNull()
@@ -1855,7 +1865,7 @@ internal class ClipboardManagerProxyHandler(
     private fun handleGetPrimaryClip(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
         if (!isVirtual) return invokeOriginal(method, args)
 
-        val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+        val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
             val clip = manager.getClipForInstance(instanceId)
             if (clip != null) {
@@ -1870,7 +1880,7 @@ internal class ClipboardManagerProxyHandler(
     private fun handleHasPrimaryClip(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
         if (!isVirtual) return invokeOriginal(method, args)
 
-        val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+        val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
             return manager.getClipForInstance(instanceId) != null
         }
@@ -1881,7 +1891,7 @@ internal class ClipboardManagerProxyHandler(
     private fun handleGetPrimaryClipDescription(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
         if (!isVirtual) return invokeOriginal(method, args)
 
-        val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+        val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
             val clip = manager.getClipForInstance(instanceId)
             if (clip != null) {
@@ -1898,7 +1908,7 @@ internal class ClipboardManagerProxyHandler(
     private fun handleHasClipboardText(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
         if (!isVirtual) return invokeOriginal(method, args)
 
-        val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+        val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
             val clip = manager.getClipForInstance(instanceId) ?: return false
             try {
@@ -1961,7 +1971,7 @@ internal class AccountManagerProxyHandler(
     private fun handleGetAccounts(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
         if (!isVirtual) return invokeOriginal(method, args)
 
-        val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+        val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
             val accounts = virtualAccounts[instanceId]
             if (accounts != null) {
@@ -1988,7 +1998,7 @@ internal class AccountManagerProxyHandler(
         if (!isVirtual) return invokeOriginal(method, args)
 
         val accountType = args?.firstOrNull() as? String
-        val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+        val instanceId = manager.currentGuestPackage()
 
         if (accountType == "com.google" && instanceId != null) {
             // ---- ACCOUNT ISOLATION ----
@@ -2033,7 +2043,7 @@ internal class AccountManagerProxyHandler(
     private fun handleAddAccount(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
         if (!isVirtual || args == null) return invokeOriginal(method, args)
 
-        val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+        val instanceId = manager.currentGuestPackage()
         if (instanceId != null && args.isNotEmpty()) {
             virtualAccounts.getOrPut(instanceId) { mutableListOf() }.add(args[0])
             Timber.tag(TAG).d("Added virtual account for instance: $instanceId")
@@ -2046,7 +2056,7 @@ internal class AccountManagerProxyHandler(
     private fun handleRemoveAccount(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
         if (!isVirtual || args == null) return invokeOriginal(method, args)
 
-        val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+        val instanceId = manager.currentGuestPackage()
         if (instanceId != null && args.isNotEmpty()) {
             virtualAccounts[instanceId]?.remove(args[0])
             Timber.tag(TAG).d("Removed virtual account for instance: $instanceId")
@@ -2146,7 +2156,7 @@ internal class AudioManagerProxyHandler(
     private fun handleRequestAudioFocus(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
         if (!isVirtual) return invokeOriginal(method, args)
 
-        val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+        val instanceId = manager.currentGuestPackage()
         if (instanceId != null && args != null) {
             audioFocusHolders[instanceId] = args.firstOrNull()
             Timber.tag(TAG).d("Audio focus requested by instance: $instanceId")
@@ -2158,7 +2168,7 @@ internal class AudioManagerProxyHandler(
     private fun handleAbandonAudioFocus(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
         if (!isVirtual) return invokeOriginal(method, args)
 
-        val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+        val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
             audioFocusHolders.remove(instanceId)
             Timber.tag(TAG).d("Audio focus abandoned by instance: $instanceId")
@@ -2246,7 +2256,7 @@ internal class JobSchedulerProxyHandler(
             }
         }
 
-        val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+        val instanceId = manager.currentGuestPackage()
         if (instanceId != null && args.isNotEmpty()) {
             try {
                 val jobInfo = args[0]
@@ -2304,7 +2314,7 @@ internal class JobSchedulerProxyHandler(
     private fun handleCancel(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
         if (!isVirtual || args == null) return invokeOriginal(method, args)
 
-        val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+        val instanceId = manager.currentGuestPackage()
         if (instanceId != null && args.isNotEmpty()) {
             val jobId = args[0] as? Int
             if (jobId != null) {
@@ -2319,7 +2329,7 @@ internal class JobSchedulerProxyHandler(
     private fun handleCancelAll(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
         if (!isVirtual) return invokeOriginal(method, args)
 
-        val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+        val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
             trackedJobs.remove(instanceId)
             Timber.tag(TAG).d("All jobs cancelled for instance: $instanceId")
@@ -2332,7 +2342,7 @@ internal class JobSchedulerProxyHandler(
         if (!isVirtual) return invokeOriginal(method, args)
 
         // Get all jobs from real scheduler and filter to this instance's tracked ones
-        val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+        val instanceId = manager.currentGuestPackage()
         val allJobs = invokeOriginal(method, args) as? List<*> ?: return emptyList<Any>()
 
         if (instanceId != null) {
@@ -2390,7 +2400,7 @@ internal class JobSchedulerProxyHandler(
                     val methodName = method.name
                     when (methodName) {
                         "connectDevice", "connect" -> {
-                            val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+                            val instanceId = manager.currentGuestPackage()
                             Timber.tag(TAG).d("Camera connect from virtual app: $instanceId")
                             // Allow camera access — permission is checked by VirtualPermissionManager
                         }
@@ -2422,7 +2432,7 @@ internal class JobSchedulerProxyHandler(
                         when (method.name) {
                             "getConnectionInfo" -> {
                                 // Spoof MAC address if device profile has one
-                                val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+                                val instanceId = manager.currentGuestPackage()
                                 val profile = if (instanceId != null) manager.getDeviceProfile(instanceId) else null
                                 val connInfo = invokeOriginal(method, args)
                                 if (profile != null && connInfo != null) {
@@ -2463,7 +2473,7 @@ internal class JobSchedulerProxyHandler(
                     when (method.name) {
                         "getAddress" -> {
                             // Spoof Bluetooth address for privacy
-                            val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+                            val instanceId = manager.currentGuestPackage()
                             if (instanceId != null) {
                                 return "02:00:00:00:00:00" // Standard spoofed address
                             }
@@ -2557,7 +2567,7 @@ internal class JobSchedulerProxyHandler(
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
                     if (!isVirtual) return invokeOriginal(method, args)
 
-                    val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+                    val instanceId = manager.currentGuestPackage()
                     val sdcardRoot = if (instanceId != null) manager.virtualSdcardRoots[instanceId] else null
 
                     when (method.name) {
@@ -2659,7 +2669,7 @@ internal class JobSchedulerProxyHandler(
                     when (method.name) {
                         "getDisplayInfo" -> {
                             val result = invokeOriginal(method, args)
-                            val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+                            val instanceId = manager.currentGuestPackage()
                             val profile = if (instanceId != null) manager.getDeviceProfile(instanceId) else null
                             if (profile != null && result != null) {
                                 // Spoof display dimensions from device profile
@@ -2705,7 +2715,7 @@ internal class JobSchedulerProxyHandler(
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
                     if (!isVirtual) return invokeOriginal(method, args)
 
-                    val instanceId = manager.getInstanceForPid(android.os.Process.myPid())
+                    val instanceId = manager.currentGuestPackage()
 
                     when (method.name) {
                         "acquireWakeLock" -> {
