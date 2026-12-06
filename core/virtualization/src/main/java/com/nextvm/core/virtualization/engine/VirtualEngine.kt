@@ -912,6 +912,9 @@ class VirtualEngine @Inject constructor(
             // Remove APK
             File(app.apkPath).delete()
 
+            // Remove icon cache (方案 A 的衍生文件；不删会随实例数累积)
+            runCatching { iconCacheFile(instanceId).delete() }
+
             // v81: remove guard hard links for this instance (base +
             // splits share the instanceId name prefix), otherwise the
             // inode (the full APK bytes) would never be freed.
@@ -1885,8 +1888,34 @@ class VirtualEngine @Inject constructor(
      * Icons are Drawable (not serializable), so they are lost after JSON round-trip.
      * This uses PackageManager.getPackageArchiveInfo() which is fast and reliable.
      */
+    /**
+     * 取 guest 图标。**优先读 PNG 缓存**（`<virtualRoot>/apps/<instanceId>.icon.png`），
+     * 没有再解析 APK 并落盘。
+     *
+     * 为什么需要缓存：`VirtualApp.icon` 是 `Drawable`，Gson 序列化不了 ⇒ 每次启动都
+     * 重新 `getPackageArchiveInfo`（10–50 ms）+ `getApplicationIcon`（5–30 ms）。
+     * 落 PNG 后后续启动只需 `BitmapFactory.decodeFile`（1–5 ms）。
+     * 设计见 `docs/架构/架构-就绪依赖与早期窗口.md` §2.5.4 方案 A。
+     */
     private fun reloadIconFromApk(app: VirtualApp): VirtualApp {
         if (app.icon != null) return app
+        val iconFile = iconCacheFile(app.instanceId)
+
+        // ① 命中 PNG 缓存：只解码，不碰 APK
+        if (iconFile.exists()) {
+            val decoded = runCatching {
+                android.graphics.BitmapFactory.decodeFile(iconFile.absolutePath)
+            }.getOrNull()
+            if (decoded != null) {
+                return app.copy(
+                    icon = android.graphics.drawable.BitmapDrawable(context.resources, decoded)
+                )
+            }
+            // 缓存损坏：删掉，走下面的重建
+            runCatching { iconFile.delete() }
+        }
+
+        // ② 未命中：解析 APK → 取图标 → 落 PNG
         return try {
             val pm = context.packageManager
             val info = pm.getPackageArchiveInfo(app.apkPath, 0)
@@ -1894,6 +1923,7 @@ class VirtualEngine @Inject constructor(
                 info.applicationInfo!!.sourceDir = app.apkPath
                 info.applicationInfo!!.publicSourceDir = app.apkPath
                 val icon = pm.getApplicationIcon(info.applicationInfo!!)
+                runCatching { writeIconCache(icon, iconFile) }
                 app.copy(icon = icon)
             } else {
                 app
@@ -1901,6 +1931,26 @@ class VirtualEngine @Inject constructor(
         } catch (e: Exception) {
             Timber.tag(TAG).d("Failed to reload icon for ${app.packageName}: ${e.message}")
             app
+        }
+    }
+
+    private fun iconCacheFile(instanceId: String): File =
+        File(File(virtualRoot, VirtualConstants.VIRTUAL_APKS_DIR), "$instanceId.icon.png")
+
+    /** 把任意 Drawable 画进 Bitmap 再存 PNG（`AdaptiveIconDrawable` 不是 `BitmapDrawable`）。 */
+    private fun writeIconCache(icon: android.graphics.drawable.Drawable, dest: File) {
+        val size = 192
+        val bmp = (icon as? android.graphics.drawable.BitmapDrawable)?.bitmap
+            ?: android.graphics.Bitmap.createBitmap(
+                size, size, android.graphics.Bitmap.Config.ARGB_8888
+            ).also { b ->
+                val c = android.graphics.Canvas(b)
+                icon.setBounds(0, 0, size, size)
+                icon.draw(c)
+            }
+        dest.parentFile?.mkdirs()
+        java.io.FileOutputStream(dest).use { out ->
+            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, out)
         }
     }
 
