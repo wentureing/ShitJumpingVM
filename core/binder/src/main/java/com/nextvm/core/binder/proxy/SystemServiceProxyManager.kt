@@ -481,8 +481,8 @@ class SystemServiceProxyManager @Inject constructor() {
 
             // Create a ServiceBinderWrapper and replace in ServiceManager.sCache
             val binderWrapper = ServiceBinderWrapper(binder, proxy, descriptor)
-            val sCacheField = findField(serviceManagerClass, "sCache")
-                ?: serviceManagerClass.getDeclaredField("sCache")
+            val sCacheField = findField(ReflectionCache.serviceManagerClass, "sCache")
+                ?: ReflectionCache.serviceManagerClass.getDeclaredField("sCache")
             sCacheField.isAccessible = true
             @Suppress("UNCHECKED_CAST")
             val cache = sCacheField.get(null) as? MutableMap<String, Any?>
