@@ -59,19 +59,25 @@ class NextVmApplication : Application() {
         //     只同步这一步（两次 dl_iterate_phdr，几百 µs），其余重步骤仍在后台。
         engine.initNativeHooksEarly(this)
 
-        // 3. Initialize the rest of the Virtual Engine on a background thread
-        //    (remaining steps are heavy — don't block main thread)
-        appScope.launch {
-            Timber.i("Initializing VirtualEngine...")
-            when (val result = engine.initialize()) {
-                is VmResult.Success -> {
-                    Timber.i("VirtualEngine initialized successfully ✓")
-                }
-                is VmResult.Error -> {
-                    Timber.e(result.exception, "VirtualEngine initialization failed: ${result.message}")
-                }
+        // 3. 方案 B：早期阶段（诊断 + 所有系统服务代理）**同步**跑完，
+        //    保证 Application.onCreate 之后立刻可用的能力（通知 / ContentResolver / AMS / PMS）就绪。
+        //    实测 Step 1-15 约 72 ms（详见 docs/架构/架构-就绪依赖与早期窗口.md §2.2）。
+        try {
+            when (val r = engine.initialize(stopAfterEarly = true)) {
+                is VmResult.Success -> Timber.i("VirtualEngine EARLY phase ready")
+                is VmResult.Error -> Timber.e(r.exception, "VirtualEngine early phase failed: ${r.message}")
                 is VmResult.Loading -> { /* no-op */ }
             }
+        } catch (t: Throwable) {
+            Timber.e(t, "VirtualEngine early phase threw")
+        }
+
+        // 4. 第二阶段（Step 16：loadInstalledApps，实测 25 ms；首次启动 100–400 ms 因要生成 icon PNG）
+        //    留在后台，不阻塞 Application.onCreate。
+        appScope.launch {
+            runCatching { engine.initializeRest() }
+                .onSuccess { Timber.i("VirtualEngine fully initialized ✓") }
+                .onFailure { Timber.e(it, "VirtualEngine rest phase failed") }
         }
     }
 }

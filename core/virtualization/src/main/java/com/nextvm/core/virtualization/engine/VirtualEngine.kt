@@ -156,6 +156,13 @@ class VirtualEngine @Inject constructor(
     // Thread-safety lock for initialization
     private val initLock = Any()
 
+    /**
+     * 方案 B：`initialize(stopAfterEarly = true)` 已跑到 Step 15。
+     * `_status` 此时仍是 `INITIALIZING`，`initializeRest()` 负责跑 Step 16 并推到 `READY`。
+     */
+    @Volatile
+    private var earlyPhaseDone = false
+
     // Flag to track if early ATHook was installed
     private var earlyHookInstalled = false
 
@@ -317,7 +324,15 @@ class VirtualEngine @Inject constructor(
         }
     }
 
-    fun initialize(): VmResult<Unit> {
+    /**
+     * 初始化引擎。
+     *
+     * @param stopAfterEarly `true` 时只跑到 Step 15（诊断 + 所有代理安装，实测约 72 ms），
+     *        状态停在 `INITIALIZING`；随后必须由 [initializeRest] 跑 Step 16 并推到 `READY`。
+     *        方案 B 用它把"早期能力就绪"从"扫 APK 生成图标"里拆出来。
+     *        详见 `docs/架构/架构-就绪依赖与早期窗口.md` §2.3。
+     */
+    fun initialize(stopAfterEarly: Boolean = false): VmResult<Unit> {
         synchronized(initLock) {
             if (_status.value == EngineStatus.READY) {
                 Timber.tag(TAG).d("Engine already initialized")
@@ -325,14 +340,26 @@ class VirtualEngine @Inject constructor(
             }
 
             if (_status.value == EngineStatus.INITIALIZING) {
+                // 方案 B：早期阶段已完成、等 Step 16 —— 不在这里死等，交给 initializeRest
+                if (earlyPhaseDone) {
+                    Timber.tag(TAG).d("Engine early phase done, Step 16 pending")
+                    return if (stopAfterEarly) {
+                        VmResult.Success(Unit)
+                    } else {
+                        initializeRest()
+                    }
+                }
                 Timber.tag(TAG).d("Engine initialization already in progress, waiting...")
                 // Wait for existing init to complete (max 30 seconds)
                 val startTime = System.currentTimeMillis()
-                while (_status.value == EngineStatus.INITIALIZING) {
+                while (_status.value == EngineStatus.INITIALIZING && !earlyPhaseDone) {
                     if (System.currentTimeMillis() - startTime > 30_000) {
                         return VmResult.Error("Engine initialization timed out")
                     }
                     Thread.sleep(100)
+                }
+                if (earlyPhaseDone) {
+                    return if (stopAfterEarly) VmResult.Success(Unit) else initializeRest()
                 }
                 return if (_status.value == EngineStatus.READY) {
                     VmResult.Success(Unit)
@@ -455,6 +482,17 @@ class VirtualEngine @Inject constructor(
                 activityThreadHook.install()
             }
 
+            // 方案 B 的第一阶段到此为止：诊断 + Step 1-15（实测约 72 ms）已在本次调用内完成，
+            // 状态停在 INITIALIZING（`initializeRest()` 会把它推到 READY）。
+            if (stopAfterEarly) {
+                earlyPhaseDone = true
+                Timber.tag(TAG).i(
+                    "Virtual Engine EARLY phase done (diagnostics + Step 1-15); " +
+                        "Step 16 deferred — see initializeRest()"
+                )
+                return VmResult.Success(Unit)
+            }
+
             // Step 16: Load previously installed apps from disk
             timedStep("step16.loadApps") { loadInstalledApps() }
 
@@ -471,7 +509,38 @@ class VirtualEngine @Inject constructor(
     }
 
     /**
-     * Install an APK into the virtual environment.
+     * 方案 B 的第二阶段：只跑 `loadInstalledApps`（实测 25 ms，首次启动 100–400 ms 因要生成 icon PNG）。
+     *
+     * 前提：`initialize(stopAfterEarly = true)` 已成功（`earlyPhaseDone == true`）。
+     * 完成后把状态推到 `READY` —— 之前处于 `INITIALIZING`，`ensureInitialized()` 会等它。
+     */
+    fun initializeRest(): VmResult<Unit> {
+        synchronized(initLock) {
+            if (_status.value == EngineStatus.READY) {
+                return VmResult.Success(Unit)
+            }
+            if (!earlyPhaseDone) {
+                // 没跑过 early（例如其它入口直接调 initializeRest）—— 走完整流程
+                return initialize()
+            }
+            return try {
+                timedStep("step16.loadApps") { loadInstalledApps() }
+                _status.value = EngineStatus.READY
+                Timber.tag(TAG).i(
+                    "Virtual Engine fully initialized (Step 16 done: " +
+                        "${_installedApps.value.size} apps)"
+                )
+                VmResult.Success(Unit)
+            } catch (e: Exception) {
+                _status.value = EngineStatus.ERROR
+                Timber.tag(TAG).e(e, "initializeRest (Step 16) failed")
+                VmResult.Error("Engine rest-phase failed: ${e.message}", e)
+            }
+        }
+    }
+
+    /**
+     * 安装 APK 进虚拟环境。
      */
     fun installApp(apkPath: String): VmResult<VirtualApp> {
         ensureInitialized()
