@@ -74,6 +74,13 @@ class BinderProxyManager(
     /**
      * Check if a package is a virtual app.
      */
+    /**
+     * 0 调用者（2026-12-06 统计）。作废不删：等干净安装验证确实没有运行路径后再删。
+     *
+     * `virtualApps` 仍由 [registerVirtualApp] 填充（供 AMS/PMS 代理使用），
+     * 但"是不是虚拟包"的判定统一走 [SystemServiceProxyManager.isVirtualPackage]。
+     */
+    @Deprecated("0 调用者；判定统一走 SystemServiceProxyManager.isVirtualPackage")
     fun isVirtualPackage(packageName: String): Boolean =
         virtualApps.containsKey(packageName)
 

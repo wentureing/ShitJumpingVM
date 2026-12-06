@@ -369,6 +369,12 @@ class ContentResolverProxy @Inject constructor() {
     /**
      * Check if a package is virtual.
      */
+    /**
+     * 0 调用者（2026-12-06 统计）。作废不删：等干净安装验证确实没有运行路径后再删。
+     *
+     * 虚拟包判定统一走 [SystemServiceProxyManager.isVirtualPackage]（自进程判定）。
+     */
+    @Deprecated("0 调用者；判定统一走 SystemServiceProxyManager.isVirtualPackage")
     fun isVirtualPackage(packageName: String): Boolean = virtualPackages.contains(packageName)
 }
 
