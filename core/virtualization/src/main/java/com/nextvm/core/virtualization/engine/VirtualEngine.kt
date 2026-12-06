@@ -301,6 +301,22 @@ class VirtualEngine @Inject constructor(
      * Order matters — follow the sequence exactly.
      * Thread-safe: concurrent calls are handled gracefully.
      */
+    /**
+     * 包裹 `initialize()` 的每一步，把耗时写进 `debug-trace.log`（`DebugTrace.event`）。
+     *
+     * 为什么必须落文件：guest 进程里 `Timber` 被 ROM 吞，`initialize()` 到底哪步慢一直无法定量。
+     * 详见 `docs/架构/架构-就绪依赖与早期窗口.md` §2.2。
+     */
+    private inline fun <T> timedStep(step: String, block: () -> T): T {
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        try {
+            return block()
+        } finally {
+            val ms = android.os.SystemClock.elapsedRealtime() - t0
+            com.nextvm.core.common.DebugTrace.event("engine", "$step ${ms}ms")
+        }
+    }
+
     fun initialize(): VmResult<Unit> {
         synchronized(initLock) {
             if (_status.value == EngineStatus.READY) {
@@ -357,11 +373,11 @@ class VirtualEngine @Inject constructor(
             processManager = VirtualProcessManager(VirtualConstants.MAX_PROCESS_SLOTS)
 
             // Step 4: Initialize ALL framework services (VPMS + VAMS + 7 more services)
-            serviceManager.initialize(context)
+            timedStep("step4.services") { serviceManager.initialize(context) }
             Timber.tag(TAG).d("Framework services initialized (9 services)")
 
             // Step 5: Install system service proxies (35 Android system services)
-            systemServiceProxyManager.installAllProxies(context)
+            timedStep("step5.proxies") { systemServiceProxyManager.installAllProxies(context) }
             Timber.tag(TAG).d("System service proxies installed (35 services)")
 
             // Step 5.5: Install IActivityManager + IPackageManager Binder proxies
@@ -383,7 +399,7 @@ class VirtualEngine @Inject constructor(
             Timber.tag(TAG).d("GMS service router connected to SystemServiceProxy (account isolation)")
 
             // Step 6: Install ContentResolver proxy
-            contentResolverProxy.install(context)
+            timedStep("step6.contentResolver") { contentResolverProxy.install(context) }
             Timber.tag(TAG).d("ContentResolver proxy installed")
 
             // Step 7: Install native PLT hooks (file I/O redirect, /proc spoofing)
@@ -440,7 +456,7 @@ class VirtualEngine @Inject constructor(
             }
 
             // Step 16: Load previously installed apps from disk
-            loadInstalledApps()
+            timedStep("step16.loadApps") { loadInstalledApps() }
 
             _status.value = EngineStatus.READY
             Timber.tag(TAG).i("NEXTVM Virtual Engine initialized successfully (all subsystems online)")

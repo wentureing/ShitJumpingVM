@@ -390,20 +390,56 @@ class SystemServiceProxyManager @Inject constructor() {
      * 4. Replacing the entry in ServiceManager.sCache so future Stub.asInterface() calls
      *    return our intercepting proxy instead of the real service.
      */
+    /**
+     * 反射查找结果缓存（`installAllProxies` 装 35 个代理时，`Class.forName` /
+     * `getDeclaredMethod` 会被重复执行 140+ 次）。
+     *
+     * 为什么安全：`ServiceManager` / `IBinder` / 各 AIDL `Stub` 的类与方法在一次进程生命周期内不变。
+     * `Method` 对象跨线程调用 `invoke` 是安全的（`isAccessible` 只设一次）。
+     */
+    private class ProxyRefs(
+        val interfaceClass: Class<*>,
+        val stubClass: Class<*>,
+        val asInterfaceMethod: Method,
+        val descriptor: String,
+    )
+
+    private object ReflectionCache {
+        val serviceManagerClass: Class<*> by lazy { Class.forName("android.os.ServiceManager") }
+        val getServiceMethod: Method by lazy {
+            serviceManagerClass.getDeclaredMethod("getService", String::class.java)
+                .also { it.isAccessible = true }
+        }
+        val ibinderClass: Class<*> by lazy { Class.forName("android.os.IBinder") }
+        private val refs = java.util.concurrent.ConcurrentHashMap<String, ProxyRefs>()
+
+        fun refs(interfaceClassName: String): ProxyRefs = refs.getOrPut(interfaceClassName) {
+            val iface = Class.forName(interfaceClassName)
+            val stub = Class.forName("$interfaceClassName\$Stub")
+            val asInterface = stub.getDeclaredMethod("asInterface", ibinderClass)
+                .also { it.isAccessible = true }
+            val desc = try {
+                val f = stub.getDeclaredField("DESCRIPTOR")
+                f.isAccessible = true
+                f.get(null) as? String ?: interfaceClassName
+            } catch (_: Exception) {
+                interfaceClassName
+            }
+            ProxyRefs(iface, stub, asInterface, desc)
+        }
+    }
+
     private fun installViaServiceManagerCache(
         serviceName: String,
         interfaceClassName: String,
         handler: (original: Any) -> InvocationHandler
     ): Boolean {
         return try {
-            val serviceManagerClass = Class.forName("android.os.ServiceManager")
-
             // Resolve the actual ServiceManager name (may differ from our constant)
             val smName = resolveServiceManagerName(serviceName)
 
             // Get the IBinder from ServiceManager
-            val getServiceMethod = serviceManagerClass.getDeclaredMethod("getService", String::class.java)
-            getServiceMethod.isAccessible = true
+            val getServiceMethod = ReflectionCache.getServiceMethod
             var binder = getServiceMethod.invoke(null, smName) as? android.os.IBinder
 
             // If not available, try forcing initialization via context
@@ -418,11 +454,9 @@ class SystemServiceProxyManager @Inject constructor() {
             }
 
             // Convert IBinder to the AIDL interface via Stub.asInterface()
-            val interfaceClass = Class.forName(interfaceClassName)
-            val stubClass = Class.forName("$interfaceClassName\$Stub")
-            val asInterfaceMethod = stubClass.getDeclaredMethod("asInterface", Class.forName("android.os.IBinder"))
-            asInterfaceMethod.isAccessible = true
-            val originalService = asInterfaceMethod.invoke(null, binder)
+            // 类/方法/描述符全部走 ReflectionCache（35 个代理共享）
+            val refs = ReflectionCache.refs(interfaceClassName)
+            val originalService = refs.asInterfaceMethod.invoke(null, binder)
                 ?: run {
                     Timber.tag(TAG).w("Could not get interface for: $serviceName")
                     return false
@@ -437,19 +471,13 @@ class SystemServiceProxyManager @Inject constructor() {
 
             // Create dynamic proxy implementing the AIDL interface
             val proxy = Proxy.newProxyInstance(
-                interfaceClass.classLoader,
-                arrayOf(interfaceClass),
+                refs.interfaceClass.classLoader,
+                arrayOf(refs.interfaceClass),
                 proxyHandler
             )
 
             // Get the interface descriptor for ServiceBinderWrapper
-            val descriptor = try {
-                val descriptorField = stubClass.getDeclaredField("DESCRIPTOR")
-                descriptorField.isAccessible = true
-                descriptorField.get(null) as? String ?: interfaceClassName
-            } catch (_: Exception) {
-                interfaceClassName
-            }
+            val descriptor = refs.descriptor
 
             // Create a ServiceBinderWrapper and replace in ServiceManager.sCache
             val binderWrapper = ServiceBinderWrapper(binder, proxy, descriptor)
