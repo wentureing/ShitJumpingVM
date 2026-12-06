@@ -294,7 +294,8 @@ class SystemServiceProxyManager @Inject constructor() {
      */
     fun isVirtualCall(callingPid: Int): Boolean {
         if (pidToInstance.containsKey(callingPid)) return true
-        if (callingPid != android.os.Process.myPid()) return false
+        val myPid = myPidOrNull() ?: return false
+        if (callingPid != myPid) return false
         return currentGuestPackage() != null
     }
 
@@ -316,8 +317,20 @@ class SystemServiceProxyManager @Inject constructor() {
      * 注意：返回的是**包名**而非 `<pkg>_<ts>`；单实例下两者等价，多实例恢复时改用
      * `VirtualCallerResolver.currentInstanceId()`。
      */
-    fun getInstanceForPid(pid: Int): String? =
-        if (pid == android.os.Process.myPid()) currentGuestPackage() else pidToInstance[pid]
+    fun getInstanceForPid(pid: Int): String? {
+        pidToInstance[pid]?.let { return it }
+        val myPid = myPidOrNull() ?: return null
+        return if (pid == myPid) currentGuestPackage() else null
+    }
+
+    /**
+     * `android.os.Process.myPid()` 的安全包装。
+     *
+     * 纯 JVM 单测里 `android.os.Process` 是 android.jar 的 stub，直接调用会抛
+     * `RuntimeException("Stub!")` ⇒ 必须兜住，否则"查表为空"的正常路径会变成崩溃。
+     */
+    private fun myPidOrNull(): Int? =
+        runCatching { android.os.Process.myPid() }.getOrNull()
 
     /**
      * Check if a package is virtual.
