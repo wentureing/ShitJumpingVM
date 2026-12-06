@@ -91,7 +91,11 @@ class VirtualGmsManager @Inject constructor(
         const val GMS_INVALID = 9
 
         // Play Store signing certificate SHA-256 fingerprint
+        @Suppress("UnusedPrivateProperty")
+        // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
         private const val PLAY_STORE_CERT_SHA256 = "F0FD6C5B410F25CB25C3B53346C8972FAE30F8EE7411DF910480AD6B2D60DB83"
+        @Suppress("UnusedPrivateProperty")
+        // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
         private const val GMS_CERT_SHA256 = "F0FD6C5B410F25CB25C3B53346C8972FAE30F8EE7411DF910480AD6B2D60DB83"
     }
 

@@ -41,6 +41,8 @@ class VirtualNetworkManager @Inject constructor() {
 
         // Default DNS servers
         private val DEFAULT_DNS = listOf("8.8.8.8", "8.8.4.4")
+        @Suppress("UnusedPrivateProperty")
+        // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
         private val CLOUDFLARE_DNS = listOf("1.1.1.1", "1.0.0.1")
     }
 
@@ -86,6 +88,8 @@ class VirtualNetworkManager @Inject constructor() {
     fun setNetworkPolicy(instanceId: String, policy: NetworkPolicy): VmResult<Unit> {
         return try {
             val config = networkConfigs.getOrPut(instanceId) { NetworkConfig(instanceId) }
+            @Suppress("UnusedPrivateProperty")
+            // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
             val previousPolicy = config.policy
             config.policy = policy
 

@@ -580,6 +580,8 @@ class SystemServiceProxyManager @Inject constructor() {
      * Install proxy via a manager class's private static singleton field.
      * This is the preferred approach for common managers.
      */
+    @Suppress("UnusedPrivateMember")
+    // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
     private fun installViaSingleton(
         managerClassName: String,
         singletonFieldName: String,
@@ -884,6 +886,8 @@ class SystemServiceProxyManager @Inject constructor() {
 
     private fun installClipboardProxy(context: Context) {
         try {
+            @Suppress("UnusedPrivateProperty")
+            // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
             val cbClass = Class.forName("android.content.ClipboardManager")
             val manager = context.getSystemService(Context.CLIPBOARD_SERVICE)
             if (manager != null) {
@@ -3415,6 +3419,8 @@ internal class JobSchedulerProxyHandler(
      * Since our proxy interface is returned directly, transact() is never called.
      */
     private class ServiceBinderWrapper(
+        @Suppress("UnusedPrivateProperty")
+        // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
         private val originalBinder: android.os.IBinder,
         private val proxyInterface: Any,
         private val descriptor: String

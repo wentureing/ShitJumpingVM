@@ -167,6 +167,8 @@ class VirtualFirebaseAuthProxy @Inject constructor(
 
     private fun handleEmailPasswordSignIn(instanceId: String, args: Bundle?): Bundle {
         val email = args?.getString("email") ?: return errorBundle("Email required")
+        @Suppress("UnusedPrivateProperty")
+        // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
         val password = args.getString("password") ?: return errorBundle("Password required")
 
         val state = getOrCreateState(instanceId)

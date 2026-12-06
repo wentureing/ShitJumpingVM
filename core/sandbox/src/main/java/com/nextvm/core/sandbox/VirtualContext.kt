@@ -409,6 +409,8 @@ class VirtualContext(
     private val lastAppInfoLog = java.util.concurrent.atomic.AtomicReference("")
 
     /** v146：getExternalFilesDir 的诊断计数 */
+    @Suppress("UnusedPrivateProperty")
+    // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
     private val extDirLogSeq = java.util.concurrent.atomic.AtomicInteger()
 
     /** v147：getDataDir 的诊断计数 */

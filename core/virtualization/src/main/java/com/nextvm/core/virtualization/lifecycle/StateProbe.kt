@@ -170,6 +170,8 @@ object StateProbe {
         }
         if (group == null) return emptyList()
         var capacity = maxOf(64, group.activeCount() * 2 + 16)
+        @Suppress("UnusedPrivateProperty")
+        // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
         for (attempt in 0 until 3) {
             val arr = arrayOfNulls<Thread>(capacity)
             val n = group.enumerate(arr, true)

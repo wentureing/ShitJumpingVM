@@ -80,6 +80,8 @@ class GmsPlayStoreProxy @Inject constructor() {
     // Bound Play Store billing service
     @Volatile private var billingBinder: IBinder? = null
     private var billingConnection: ServiceConnection? = null
+    @Suppress("UnusedPrivateProperty")
+    // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
     private val billingLatch = CountDownLatch(1)
 
     // License check cache: guestPackage -> LicenseResult

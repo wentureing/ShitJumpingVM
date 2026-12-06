@@ -133,6 +133,8 @@ class ContentResolverProxy @Inject constructor() {
 
         return try {
             val resolver = context.contentResolver
+            @Suppress("UnusedPrivateProperty")
+            // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
             val resolverClass = resolver::class.java
 
             // Hook the acquireProvider/acquireUnstableProvider methods
@@ -534,6 +536,8 @@ abstract class VirtualContentProvider(
 class SharedPreferencesContentProvider(
     authority: String,
     instanceId: String,
+    @Suppress("UnusedPrivateProperty")
+    // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
     private val prefsDir: java.io.File
 ) : VirtualContentProvider(authority, instanceId) {
 

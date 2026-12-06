@@ -39,6 +39,8 @@ class PackageManagerProxy(
 
     companion object {
         private const val TAG = "PMProxy"
+        @Suppress("UnusedPrivateProperty")
+        // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
         private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
 
         // PmTrace (v31): record-only tracing of every PM call a guest
@@ -55,6 +57,8 @@ class PackageManagerProxy(
     }
 
     // Virtual app registry
+    @Suppress("UnusedPrivateProperty")
+    // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
     private val virtualApps = mutableMapOf<String, VirtualApp>()
 
     // Cached PackageInfo for virtual apps
@@ -534,6 +538,8 @@ class PackageManagerProxy(
      * 保留作为「从 APK 重建 packageInfo」的兜底路径 —— 它填的字段比
      * fillLegacySignatures 宽（activities/services/providers/permissions/version*）。
      */
+    @Suppress("UnusedPrivateMember")
+    // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
     private fun parseApkDirect(app: VirtualApp) {
         try {
             val extract = ApkManifestExtractor.extract(app.apkPath) ?: run {
@@ -625,6 +631,8 @@ class PackageManagerProxy(
         }
     }
 
+    @Suppress("UnusedPrivateMember")
+    // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
     private fun buildApplicationInfo(app: VirtualApp): ApplicationInfo {
         return ApplicationInfo().apply {
             packageName = app.packageName

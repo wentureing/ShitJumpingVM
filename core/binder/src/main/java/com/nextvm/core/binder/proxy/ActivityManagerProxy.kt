@@ -73,6 +73,8 @@ class ActivityManagerProxy(
         @Volatile var activeInstance: ActivityManagerProxy? = null
 
         // GMS / Play Store packages that need routing through the GMS bridge
+        @Suppress("UnusedPrivateProperty")
+        // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
         private val GMS_PACKAGES = setOf(
             "com.google.android.gms",
             "com.google.android.gsf",
@@ -1288,6 +1290,8 @@ class ActivityManagerProxy(
     private fun findCallingInstanceId(): String? {
         // Check all registered virtual apps — find which one is currently active
         // based on the current thread's context class loader
+        @Suppress("UnusedPrivateProperty")
+        // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
         val currentCL = Thread.currentThread().contextClassLoader
         for ((_, app) in virtualApps) {
             // The app is assigned to this process if it has a valid instanceId

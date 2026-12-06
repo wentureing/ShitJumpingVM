@@ -567,6 +567,8 @@ class VirtualWindowManager @Inject constructor() {
         val override = displayOverrides[instanceId] ?: return
 
         runSafe(TAG) {
+            @Suppress("UnusedPrivateProperty")
+            // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
             val spoofedMetrics = getDisplayMetrics(instanceId)
 
             // Update the Activity's resources display metrics

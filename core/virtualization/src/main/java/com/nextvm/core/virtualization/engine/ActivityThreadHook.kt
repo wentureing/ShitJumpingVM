@@ -47,6 +47,8 @@ import timber.log.Timber
  */
 class ActivityThreadHook(
     private val context: Context,
+    @Suppress("UnusedPrivateProperty")
+    // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
     private val stubRegistry: StubRegistry,
     private val engine: VirtualEngine
 ) {
@@ -63,6 +65,8 @@ class ActivityThreadHook(
         private const val LAUNCH_ACTIVITY = 100
 
         /** BIND_APPLICATION */
+        @Suppress("UnusedPrivateProperty")
+        // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
         private const val BIND_APPLICATION = 110
 
         /** CREATE_SERVICE */
@@ -876,6 +880,8 @@ class ActivityThreadHook(
                             var restored = false
                             var restoreErr = ""
                             if (guardFile.exists()) {
+                                @Suppress("UnusedPrivateProperty")
+                                // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
                                 for (attempt in 1..5) {
                                     try {
                                         android.system.Os.link(

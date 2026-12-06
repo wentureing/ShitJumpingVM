@@ -34,6 +34,8 @@ import javax.inject.Singleton
  */
 @Singleton
 class AntiDetectionEngine @Inject constructor(
+    @Suppress("UnusedPrivateProperty")
+    // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
     private val hookEngine: HookEngine,
     private val nativeHookBridge: NativeHookBridge
 ) {
@@ -359,6 +361,8 @@ class AntiDetectionEngine @Inject constructor(
 
         // 6. Clean environment variables
         try {
+            @Suppress("UnusedPrivateProperty")
+            // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
             val env = System.getenv()
             val envFieldClass = Class.forName("java.lang.ProcessEnvironment")
             val envField = findField(envFieldClass, "theUnmodifiableEnvironment")

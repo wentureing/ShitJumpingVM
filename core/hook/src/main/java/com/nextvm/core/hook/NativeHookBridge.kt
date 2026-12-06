@@ -50,13 +50,25 @@ class NativeHookBridge @Inject constructor() {
         private const val PROC_SELF_CMDLINE = "/proc/self/cmdline"
         private const val PROC_SELF_STATUS = "/proc/self/status"
         private const val PROC_SELF_COMM = "/proc/self/comm"
+        @Suppress("UnusedPrivateProperty")
+        // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
         private const val PROC_SELF_EXE = "/proc/self/exe"
+        @Suppress("UnusedPrivateProperty")
+        // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
         private const val PROC_SELF_MOUNTINFO = "/proc/self/mountinfo"
+        @Suppress("UnusedPrivateProperty")
+        // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
         private const val PROC_SELF_MOUNTS = "/proc/self/mounts"
 
         // Sys paths for device spoofing
+        @Suppress("UnusedPrivateProperty")
+        // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
         private const val SYS_BLOCK = "/sys/block"
+        @Suppress("UnusedPrivateProperty")
+        // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
         private const val SYS_DEVICES = "/sys/devices"
+        @Suppress("UnusedPrivateProperty")
+        // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
         private const val SYS_CLASS_NET = "/sys/class/net"
 
         // Paths indicating root/emulator
@@ -898,6 +910,8 @@ class NativeHookBridge @Inject constructor() {
      */
     private fun hookRuntimeExec(): Boolean {
         return try {
+            @Suppress("UnusedPrivateProperty")
+            // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
             val runtimeClass = Runtime::class.java
 
             // Can't directly hook exec in pure Java, but we can:
@@ -922,6 +936,8 @@ class NativeHookBridge @Inject constructor() {
             // System.getProperty() accesses JVM-level properties, not Android system properties.
 
             // Hook SystemProperties.get() via reflection
+            @Suppress("UnusedPrivateProperty")
+            // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
             val spClass = Class.forName("android.os.SystemProperties")
             // We intercept via the native hook layer when available.
             // For Java-level, we use the Settings proxy.
@@ -1066,9 +1082,13 @@ class NativeHookBridge @Inject constructor() {
     private external fun nativeGetRedirectCount(): Int
 
     /** Get current property spoof count (for debugging). */
+    @Suppress("UnusedPrivateMember")
+    // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
     private external fun nativeGetPropertySpoofCount(): Int
 
     /** Check if native engine is initialized. */
+    @Suppress("UnusedPrivateMember")
+    // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
     private external fun nativeIsInitialized(): Boolean
 
     /**

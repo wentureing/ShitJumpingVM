@@ -356,6 +356,8 @@ class GmsPackageIdentitySpoofer @Inject constructor() {
 
         // Also need to fix the string length prefix (4 bytes before UTF-16 data)
         // Parcel String format: [int32 length_in_chars] [UTF-16LE data] [0x0000 null terminator]
+        @Suppress("UnusedPrivateProperty")
+        // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
         val fromLenBytes = intToLittleEndian(fromPkg.length)
         val toLenBytes = intToLittleEndian(toPkg.length)
 

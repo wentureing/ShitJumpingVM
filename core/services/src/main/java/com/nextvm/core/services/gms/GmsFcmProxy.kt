@@ -131,6 +131,8 @@ class GmsFcmProxy @Inject constructor() {
 
         return try {
             // Build registration intent for host GMS
+            @Suppress("UnusedPrivateProperty")
+            // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
             val registrationIntent = Intent(ACTION_FCM_REGISTER).apply {
                 setPackage("com.google.android.gms")
                 // GMS expects these extras for registration
