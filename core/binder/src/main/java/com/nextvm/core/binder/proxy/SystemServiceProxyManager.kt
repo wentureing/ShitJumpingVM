@@ -1144,6 +1144,27 @@ internal class NotificationManagerProxyHandler(
             val instanceId = manager.currentGuestPackage()
             newArgs[2] = "${instanceId ?: "v"}_$originalTag"
         }
+        // **channelId 必须跟着一起加前缀**：`handleCreateNotificationChannels` 已经把渠道
+        // 建成了 `<instanceId>_<原id>`，而 Notification 对象内部仍指向原始 id。
+        // 两边不一致时 NotificationManagerService 找不到渠道 → checkDisqualifyingFeatures
+        // **静默丢弃**（不抛异常，所以 NMProxy 看不到 SecurityException，dumpsys 里也没有）。
+        // 实测：pkg 已改写成宿主、渠道已建成，但 dumpsys 仍 0 条，根因就是这里。
+        if (args.size > 4 && args[4] is android.app.Notification) {
+            val n = args[4] as android.app.Notification
+            runCatching {
+                val f = android.app.Notification::class.java.getDeclaredField("mChannelId")
+                f.isAccessible = true
+                val old = f.get(n) as? String
+                if (!old.isNullOrEmpty()) {
+                    val instanceId = manager.currentGuestPackage()
+                    val prefixed = "${instanceId ?: "v"}_$old"
+                    f.set(n, prefixed)
+                    Timber.tag(TAG).d("Prefixed notification channelId: $old -> $prefixed")
+                }
+            }.onFailure {
+                Timber.tag(TAG).d("channelId rewrite failed: ${it.javaClass.simpleName}")
+            }
+        }
         // PendingIntent 无害空值：通知的 pkg 已改成宿主，但 Notification 内部的
         // contentIntent/deleteIntent/fullScreenIntent 仍指向 guest 的组件 ——
         // NotificationManagerService 会校验「通知包 == PendingIntent 创建者包」，
