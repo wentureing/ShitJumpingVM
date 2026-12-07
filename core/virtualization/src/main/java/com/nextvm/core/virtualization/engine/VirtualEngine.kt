@@ -1301,12 +1301,22 @@ class VirtualEngine @Inject constructor(
         return closed
     }
 
-    /** 兼容旧入口（UI 按 slot 关）：先解析出该 slot 的 instanceId，再走 [cleanupInstanceTasks]。 */
+    /**
+     * 兼容旧入口（UI 按 slot 关）：先按 `instanceId` 清，**清到 0 个时退回按 taskRefs 清**。
+     *
+     * 为什么必须兜底：`CONFLICT` 场景下 task 的 `baseIntent` 被后来者覆盖，
+     * 它的 `instanceId` 与租约对不上（实测 slot 0 租约是 via，task 却是 probe 的），
+     * 此时 [cleanupInstanceTasks] 匹配不到任何 task。
+     * 若这里直接 return，兜底永远到不了 ⇒ 残留 task 永久留着 ⇒ 下次 LAUNCH 又 `code=3`。
+     * 见 `docs/输出/记录/记录-20261203-槽位与路由缺陷.md` §十一。
+     */
     @Synchronized
     fun cleanupSlot(slot: Int): Int {
         val instanceId = slotStatus(force = true).firstOrNull { it.slot == slot }?.instanceId
-        if (!instanceId.isNullOrBlank()) return cleanupInstanceTasks(instanceId)
-        // 兜底：连 instanceId 都解析不出来时，仍按 slot 的 taskRefs 清（老行为）
+        if (!instanceId.isNullOrBlank()) {
+            val byInstance = cleanupInstanceTasks(instanceId)
+            if (byInstance > 0) return byInstance
+        }
         val targets = slotStatus(force = true)
             .firstOrNull { it.slot == slot }
             ?.tasks
