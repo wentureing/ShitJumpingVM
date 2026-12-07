@@ -1230,22 +1230,27 @@ class VirtualEngine @Inject constructor(
             return 0
         }
         if (plan.releaseLeases.isEmpty() && plan.releaseStubsForSlots.isEmpty()) return 0
-        for (lease in plan.releaseLeases) {
-            slotLeases.release(lease.instanceId)
-            runningApps.remove(lease.instanceId)
-            updateAppState(lease.instanceId) { it.copy(isRunning = false) }
-        }
+        // **顺序不能反：先清 task/stub，再释放租约。**
+        // 因为 `cleanupSlot` → `slotStatus` → `SlotReconciler` 要靠**租约**才能把该槽判成 STALE
+        // （无租约 + 无进程 = 不加入 statuses）。先释放租约的话，`cleanupSlot` 里
+        // `firstOrNull { it.slot == slot }` 会返回 null ⇒ 直接 return 0 ⇒ 任务清不掉。
+        // 实测：`cleanup-slot-enter slot=0 state=null instance=- tasks=-1`
+        // 见 docs/输出/记录/记录-20261203-槽位与路由缺陷.md §十一
         for (slot in plan.releaseStubsForSlots) {
-            // **先清 AMS 任务，再归还 stub**（顺序不能反）：
+            // 再往内一层：**先清 AMS 任务，再归还 stub**。
             // stub 一旦归还，下一次 LAUNCH 可能分配到同一个 stub Activity；
             // 而 AMS 里它的 TaskRecord 还在栈顶 ⇒ startActivity 返回
             // START_DELIVERED_TO_TOP(3) ⇒ 不新建 Activity、不创建进程 ⇒ 静默失败。
-            // 实测见 docs/输出/记录/记录-20261203-槽位与路由缺陷.md §八
             val closed = runCatching { cleanupSlot(slot) }.getOrDefault(0)
             if (::stubRegistry.isInitialized && runningApps.values.none { it == slot }) {
                 stubRegistry.releaseAllStubsForSlot(slot)
             }
             DiagnosticsHolder.stage("slot", "reconcile cleanup-slot slot=$slot closedTasks=$closed")
+        }
+        for (lease in plan.releaseLeases) {
+            slotLeases.release(lease.instanceId)
+            runningApps.remove(lease.instanceId)
+            updateAppState(lease.instanceId) { it.copy(isRunning = false) }
         }
         DiagnosticsHolder.stage(
             "slot",
