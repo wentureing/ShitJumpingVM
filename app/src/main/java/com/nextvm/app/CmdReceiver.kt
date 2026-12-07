@@ -6,6 +6,7 @@ import android.content.Intent
 import android.util.Base64
 import android.util.Log
 import com.nextvm.core.model.VmResult
+import com.nextvm.core.common.diagnostics.DiagnosticsHolder
 import com.nextvm.core.sandbox.SandboxManager
 import com.nextvm.core.virtualization.engine.VirtualEngine
 import dagger.hilt.EntryPoint
@@ -172,26 +173,28 @@ class CmdReceiver : BroadcastReceiver() {
                 try {
                     // 复用 slotStatus：每行带 instanceId / state / taskCount，tasks 里是
                     // TaskRef(taskId, numActivities, topComponent) —— 不再新增数据结构。
+                    // 输出**双写**：Log.i 给人看（可能被 ROM 吞），DiagnosticsHolder.stage
+                    // 落 checks.log 供 run-as 判读（规则 20：只打 Timber 不算可判定）。
                     val rows = engine.slotStatus(force = true)
                     Log.i(TAG, "TASKS slots=${rows.size}")
+                    DiagnosticsHolder.stage("tasks", "TASKS slots=${rows.size}")
                     rows.forEach { st ->
-                        Log.i(
-                            TAG,
-                            "SLOT slot=${st.slot} state=${st.state} " +
-                                "instance=${st.instanceId ?: "-"} pkg=${st.packageName ?: "-"} " +
-                                "pid=${st.pid} tasks=${st.taskCount}"
-                        )
+                        val line = "SLOT slot=${st.slot} state=${st.state} " +
+                            "instance=${st.instanceId ?: "-"} pkg=${st.packageName ?: "-"} " +
+                            "pid=${st.pid} tasks=${st.taskCount}"
+                        Log.i(TAG, line)
+                        DiagnosticsHolder.stage("tasks", line)
                         st.tasks.forEach { t ->
-                            Log.i(
-                                TAG,
-                                "TASK slot=${st.slot} instance=${st.instanceId ?: "-"} " +
-                                    "taskId=${t.taskId} numActivities=${t.numActivities} " +
-                                    "top=${t.topComponent ?: "-"}"
-                            )
+                            val tl = "TASK slot=${st.slot} instance=${st.instanceId ?: "-"} " +
+                                "taskId=${t.taskId} numActivities=${t.numActivities} " +
+                                "top=${t.topComponent ?: "-"}"
+                            Log.i(TAG, tl)
+                            DiagnosticsHolder.stage("tasks", tl)
                         }
                     }
                 } catch (t: Throwable) {
                     Log.e(TAG, "TASKS failed: ${t.message}", t)
+                    DiagnosticsHolder.error("tasks", "TASKS failed: ${t.message}", t)
                 }
             }
 
