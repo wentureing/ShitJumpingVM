@@ -942,16 +942,27 @@ class VirtualEngine @Inject constructor(
      */
     fun stopApp(instanceId: String): VmResult<Unit> {
         val slot = runningApps.remove(instanceId)
-        // 诊断（只采集）：`runningApps` 是**内存态**，容器重启后为空，
-        // 而 `loadInstalledApps` 已经在 processManager 里 allocate 过槽。
-        // ⇒ 重启后第一次 STOP 时 slot==null ⇒ 下面的 releaseSlot 被跳过 ⇒ 槽永久占用。
-        // 见 docs/计划/计划-第二阶段-槽位缺陷与代理拆分.md §九
+        val pmSlot = processManager.getSlotForInstance(instanceId)
+        // slot 可能为 null（容器重启后 runningApps 是空的），用 processManager 兜底 ——
+        // 否则 releaseSlot 会被跳过，槽永久占用。
+        val effectiveSlot = slot ?: pmSlot.takeIf { it >= 0 }
         DiagnosticsHolder.stage(
             "slot",
             "stop-begin instance=$instanceId runningAppsSlot=${slot ?: "null"} " +
-                "pmSlot=${processManager.getSlotForInstance(instanceId)} " +
+                "pmSlot=$pmSlot effectiveSlot=${effectiveSlot ?: "null"} " +
                 "stubRegistryInit=${::stubRegistry.isInitialized}",
         )
+        // **先清 AMS 任务，再 SIGKILL**：反过来时 Activity 已处于"进程已死"的怪异状态，
+        // finishAndRemoveTask 可能失败；而且 AMS 的 TaskRecord 残留会让下次 LAUNCH
+        // 拿到 START_DELIVERED_TO_TOP(3) ⇒ 不创建进程 ⇒ 静默失败。
+        // 见 docs/输出/记录/记录-20261203-槽位与路由缺陷.md §八
+        if (effectiveSlot != null) {
+            val closed = runCatching { cleanupSlot(effectiveSlot) }.getOrDefault(0)
+            DiagnosticsHolder.stage(
+                "slot",
+                "stop cleanup-slot slot=$effectiveSlot closedTasks=$closed",
+            )
+        }
         if (slot != null) {
             // Kill process in VAMS (takes instanceId, not slot)
             serviceManager.activityManager.killProcess(instanceId)
@@ -975,6 +986,14 @@ class VirtualEngine @Inject constructor(
 
             updateAppState(instanceId) { it.copy(isRunning = false) }
             Timber.tag(TAG).i("Stopped app: $instanceId")
+        } else if (effectiveSlot != null) {
+            // 容器重启后 runningApps 为空，但 processManager 里该实例仍占着槽 ——
+            // 这条分支专门释放它，否则槽只增不减（10 个用完就再也起不来）。
+            processManager.releaseSlot(effectiveSlot)
+            DiagnosticsHolder.stage(
+                "slot",
+                "stop released orphan slot=$effectiveSlot instance=$instanceId",
+            )
         }
         // VM 的 killProcess 只改记录（ProcessState.KILLED），真实进程仍在 —— 必须真的杀，
         // 否则下次 LAUNCH 复用旧进程、拿不到新的 bind（2026-11-26 采 golden 时踩到）。
@@ -988,18 +1007,24 @@ class VirtualEngine @Inject constructor(
         // 守卫 1：同 slot 还有别的实例在跑就不归还（L2 未修时两实例共用 slot）。
         // 守卫 2：容器重启后 stubRegistry 可能尚未初始化。
         slotLeases.release(instanceId)
-        if (slot != null && ::stubRegistry.isInitialized && runningApps.values.none { it == slot }) {
-            stubRegistry.releaseAllStubsForSlot(slot)
+        // 用 effectiveSlot（含"runningApps 无记录但 processManager 仍占槽"的兜底），
+        // 否则重启后 STOP 不会归还 stub ⇒ 每 slot 5 次启动的限制会被提前耗尽。
+        if (effectiveSlot != null && ::stubRegistry.isInitialized &&
+            runningApps.values.none { it == effectiveSlot }
+        ) {
+            stubRegistry.releaseAllStubsForSlot(effectiveSlot)
             // 三条通道：checks.log（结构化，探针读）/ debug-trace.log（Timber）/ logcat（兜底）
             DiagnosticsHolder.stage(
                 "slot",
-                "released stubs slot=$slot killed=${kill.killed}/${kill.pids.size}",
+                "released stubs slot=$effectiveSlot killed=${kill.killed}/${kill.pids.size}",
             )
             DebugTrace.event(
                 "l1",
-                "released stubs slot=$slot killed=${kill.killed}/${kill.pids.size}",
+                "released stubs slot=$effectiveSlot killed=${kill.killed}/${kill.pids.size}",
             )
-            Timber.tag(TAG).i("Released stubs for slot $slot (killed=${kill.killed}/${kill.pids.size})")
+            Timber.tag(TAG).i(
+                "Released stubs for slot $effectiveSlot (killed=${kill.killed}/${kill.pids.size})"
+            )
         }
         return VmResult.Success(Unit)
     }
@@ -1213,9 +1238,16 @@ class VirtualEngine @Inject constructor(
             updateAppState(lease.instanceId) { it.copy(isRunning = false) }
         }
         for (slot in plan.releaseStubsForSlots) {
+            // **先清 AMS 任务，再归还 stub**（顺序不能反）：
+            // stub 一旦归还，下一次 LAUNCH 可能分配到同一个 stub Activity；
+            // 而 AMS 里它的 TaskRecord 还在栈顶 ⇒ startActivity 返回
+            // START_DELIVERED_TO_TOP(3) ⇒ 不新建 Activity、不创建进程 ⇒ 静默失败。
+            // 实测见 docs/输出/记录/记录-20261203-槽位与路由缺陷.md §八
+            val closed = runCatching { cleanupSlot(slot) }.getOrDefault(0)
             if (::stubRegistry.isInitialized && runningApps.values.none { it == slot }) {
                 stubRegistry.releaseAllStubsForSlot(slot)
             }
+            DiagnosticsHolder.stage("slot", "reconcile cleanup-slot slot=$slot closedTasks=$closed")
         }
         DiagnosticsHolder.stage(
             "slot",
