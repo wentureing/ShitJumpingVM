@@ -181,7 +181,7 @@ class CmdReceiver : BroadcastReceiver() {
                     rows.forEach { st ->
                         val line = "SLOT slot=${st.slot} state=${st.state} " +
                             "instance=${st.instanceId ?: "-"} pkg=${st.packageName ?: "-"} " +
-                            "pid=${st.pid} tasks=${st.taskCount}"
+                            "pid=${st.pid} tasks=${st.taskCount} note=${st.note.ifBlank { "-" }}"
                         Log.i(TAG, line)
                         DiagnosticsHolder.stage("tasks", line)
                         st.tasks.forEach { t ->

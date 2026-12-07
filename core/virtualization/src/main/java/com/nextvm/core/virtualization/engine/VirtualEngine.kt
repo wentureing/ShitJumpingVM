@@ -1312,18 +1312,27 @@ class VirtualEngine @Inject constructor(
      */
     @Synchronized
     fun cleanupSlot(slot: Int): Int {
-        val instanceId = slotStatus(force = true).firstOrNull { it.slot == slot }?.instanceId
+        val st = slotStatus(force = true).firstOrNull { it.slot == slot }
+        val instanceId = st?.instanceId
+        // 细分打点：定位"清到 0 个"到底是哪一步断的
+        DiagnosticsHolder.stage(
+            "slot",
+            "cleanup-slot-enter slot=$slot state=${st?.state} " +
+                "instance=${instanceId ?: "-"} tasks=${st?.tasks?.size ?: -1}",
+        )
         if (!instanceId.isNullOrBlank()) {
             val byInstance = cleanupInstanceTasks(instanceId)
+            DiagnosticsHolder.stage(
+                "slot",
+                "cleanup-slot-byInstance slot=$slot instance=$instanceId closed=$byInstance",
+            )
             if (byInstance > 0) return byInstance
         }
-        val targets = slotStatus(force = true)
-            .firstOrNull { it.slot == slot }
-            ?.tasks
-            ?.map { it.taskId }
-            ?: return 0
+        val targets = st?.tasks?.map { it.taskId } ?: return 0
         DiagnosticsHolder.stage("slot", "cleanup-slot-fallback slot=$slot tasks=${targets.size}")
-        return targets.count { cleanupTask(it) }
+        val closed = targets.count { cleanupTask(it) }
+        DiagnosticsHolder.stage("slot", "cleanup-slot-fallback-result slot=$slot closed=$closed")
+        return closed
     }
 
     /** 把该实例当前会话的 task 带到前台（UI 的"进入"）；返回是否真的成功。 */
