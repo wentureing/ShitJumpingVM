@@ -955,14 +955,12 @@ class VirtualEngine @Inject constructor(
         // **先清 AMS 任务，再 SIGKILL**：反过来时 Activity 已处于"进程已死"的怪异状态，
         // finishAndRemoveTask 可能失败；而且 AMS 的 TaskRecord 残留会让下次 LAUNCH
         // 拿到 START_DELIVERED_TO_TOP(3) ⇒ 不创建进程 ⇒ 静默失败。
-        // 见 docs/输出/记录/记录-20261203-槽位与路由缺陷.md §八
-        if (effectiveSlot != null) {
-            val closed = runCatching { cleanupSlot(effectiveSlot) }.getOrDefault(0)
-            DiagnosticsHolder.stage(
-                "slot",
-                "stop cleanup-slot slot=$effectiveSlot closedTasks=$closed",
-            )
-        }
+        // 判据用 **instanceId**（不是 slot / 类名）—— 见 cleanupInstanceTasks 的 KDoc。
+        val closed = runCatching { cleanupInstanceTasks(instanceId) }.getOrDefault(0)
+        DiagnosticsHolder.stage(
+            "slot",
+            "stop cleanup-instance instance=$instanceId closedTasks=$closed",
+        )
         if (slot != null) {
             // Kill process in VAMS (takes instanceId, not slot)
             serviceManager.activityManager.killProcess(instanceId)
@@ -1277,14 +1275,44 @@ class VirtualEngine @Inject constructor(
         }
     }
 
-    /** 关闭该 slot 下的全部 task（逐个清；**不杀进程**）。返回关闭数量。 */
+    /**
+     * 关闭某**实例**的全部 task（逐个清；**不杀进程**）。返回关闭数量。
+     *
+     * 判据是 **`instanceId`**（`Intent` 里的 `INSTANCE_ID` extra），**不是 slot / 类名**：
+     * stub 类名和 `taskAffinity` 都会因为 `FLAG_ACTIVITY_NEW_TASK` 被清掉而错位
+     * （`ActivityBinderWrap:422`），实测出现过 `Task(p1.s00)` 里装 `P0$Standard00`。
+     * 只有 `INSTANCE_ID` 是"实例"的权威键。见
+     * `docs/输出/记录/记录-20261203-槽位与路由缺陷.md` §十。
+     *
+     * 多任务场景：本方法是"停整个实例"的语义；只关一个用 [cleanupTask]。
+     */
+    @Synchronized
+    fun cleanupInstanceTasks(instanceId: String): Int {
+        if (instanceId.isBlank()) return 0
+        val refs = runCatching { SlotStatusProbe.appTasks(context) }.getOrDefault(emptyList())
+            .filter { it.instanceId == instanceId }
+            .map { it.taskId }
+            .distinct()
+        val closed = refs.count { cleanupTask(it) }
+        DiagnosticsHolder.stage(
+            "slot",
+            "cleanup-instance instance=$instanceId found=${refs.size} closed=$closed",
+        )
+        return closed
+    }
+
+    /** 兼容旧入口（UI 按 slot 关）：先解析出该 slot 的 instanceId，再走 [cleanupInstanceTasks]。 */
     @Synchronized
     fun cleanupSlot(slot: Int): Int {
+        val instanceId = slotStatus(force = true).firstOrNull { it.slot == slot }?.instanceId
+        if (!instanceId.isNullOrBlank()) return cleanupInstanceTasks(instanceId)
+        // 兜底：连 instanceId 都解析不出来时，仍按 slot 的 taskRefs 清（老行为）
         val targets = slotStatus(force = true)
             .firstOrNull { it.slot == slot }
             ?.tasks
             ?.map { it.taskId }
             ?: return 0
+        DiagnosticsHolder.stage("slot", "cleanup-slot-fallback slot=$slot tasks=${targets.size}")
         return targets.count { cleanupTask(it) }
     }
 

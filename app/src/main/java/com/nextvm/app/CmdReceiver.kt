@@ -168,8 +168,34 @@ class CmdReceiver : BroadcastReceiver() {
                 }
             }
 
-            ACTION_COLLECT_OUT -> {
-                if (sandbox == null) {
+            ACTION_TASKS -> {
+                try {
+                    // 复用 slotStatus：每行带 instanceId / state / taskCount，tasks 里是
+                    // TaskRef(taskId, numActivities, topComponent) —— 不再新增数据结构。
+                    val rows = engine.slotStatus(force = true)
+                    Log.i(TAG, "TASKS slots=${rows.size}")
+                    rows.forEach { st ->
+                        Log.i(
+                            TAG,
+                            "SLOT slot=${st.slot} state=${st.state} " +
+                                "instance=${st.instanceId ?: "-"} pkg=${st.packageName ?: "-"} " +
+                                "pid=${st.pid} tasks=${st.taskCount}"
+                        )
+                        st.tasks.forEach { t ->
+                            Log.i(
+                                TAG,
+                                "TASK slot=${st.slot} instance=${st.instanceId ?: "-"} " +
+                                    "taskId=${t.taskId} numActivities=${t.numActivities} " +
+                                    "top=${t.topComponent ?: "-"}"
+                            )
+                        }
+                    }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "TASKS failed: ${t.message}", t)
+                }
+            }
+
+            ACTION_COLLECT_OUT -> {                if (sandbox == null) {
                     Log.e(TAG, "COLLECT_OUT: sandbox unavailable")
                     return
                 }
@@ -523,6 +549,14 @@ class CmdReceiver : BroadcastReceiver() {
         const val ACTION_UNINSTALL = "com.nextvm.cmd.UNINSTALL"
         const val ACTION_STOP = "com.nextvm.cmd.STOP"
         const val ACTION_LIST = "com.nextvm.cmd.LIST"
+        /**
+         * 列出当前实例与它们各自的 task（只读，幂等）。
+         *
+         * `adb shell am broadcast -n com.nextvm.app/.CmdReceiver -a com.nextvm.cmd.TASKS`
+         * 输出 `SLOT slot=… state=… instance=… tasks=N` + 每个 `TASK taskId=… numActivities=… top=…`。
+         * **只读**：不调 `reconcileSlots`（那是全量清理，有副作用）。
+         */
+        const val ACTION_TASKS = "com.nextvm.cmd.TASKS"
 
         // --- 探针输出导出（P0-2）---
         const val ACTION_COLLECT_OUT = "com.nextvm.cmd.COLLECT_OUT"
