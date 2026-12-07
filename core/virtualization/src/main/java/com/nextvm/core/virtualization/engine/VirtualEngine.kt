@@ -786,6 +786,17 @@ class VirtualEngine @Inject constructor(
                 status = leaseStatus,
                 stubCandidates = stubRegistry.candidatesFor(app.processSlot, launchMode),
             )
+            // 诊断（只采集）：`slot` 用的是 `app.processSlot`（JSON 旧值），
+            // 与 processManager 的实际分配可能不同 ⇒ 候选 stub 指向别人的池。
+            DiagnosticsHolder.stage(
+                "slot",
+                "launch-input instance=$instanceId pkg=${app.packageName} " +
+                    "jsonSlot=${app.processSlot} " +
+                    "pmSlot=${processManager.getSlotForInstance(instanceId)} " +
+                    "leaseSlot=${lease?.slot ?: "-"} " +
+                    "candidates=${input.stubCandidates.joinToString(",")} " +
+                    "mode=$launchMode forceNew=$forceNewSession",
+            )
 
             fun failNoStub(): VmResult.Error {
                 val msg = LaunchPlanner.noStubMessage(input)
@@ -931,6 +942,16 @@ class VirtualEngine @Inject constructor(
      */
     fun stopApp(instanceId: String): VmResult<Unit> {
         val slot = runningApps.remove(instanceId)
+        // 诊断（只采集）：`runningApps` 是**内存态**，容器重启后为空，
+        // 而 `loadInstalledApps` 已经在 processManager 里 allocate 过槽。
+        // ⇒ 重启后第一次 STOP 时 slot==null ⇒ 下面的 releaseSlot 被跳过 ⇒ 槽永久占用。
+        // 见 docs/计划/计划-第二阶段-槽位缺陷与代理拆分.md §九
+        DiagnosticsHolder.stage(
+            "slot",
+            "stop-begin instance=$instanceId runningAppsSlot=${slot ?: "null"} " +
+                "pmSlot=${processManager.getSlotForInstance(instanceId)} " +
+                "stubRegistryInit=${::stubRegistry.isInitialized}",
+        )
         if (slot != null) {
             // Kill process in VAMS (takes instanceId, not slot)
             serviceManager.activityManager.killProcess(instanceId)
@@ -1700,6 +1721,36 @@ class VirtualEngine @Inject constructor(
     fun getInstalledApps(): List<VirtualApp> = _installedApps.value
 
     /**
+     * 诊断快照（**只读**）：把"三个真相"并排输出，用于定位槽位/会话缺陷。
+     *
+     * 三个真相：① `VirtualApp.processSlot`（JSON 持久化的旧值）
+     * ② `processManager` 的实际分配 ③ `slotLeases` 的租约。
+     * 任一不一致都会让 `LaunchInput.slot` / `stubCandidates` 指错。
+     * 见 `docs/计划/计划-第二阶段-槽位缺陷与代理拆分.md` §七/§八。
+     */
+    fun debugSlotSnapshot(): List<String> {
+        val out = mutableListOf<String>()
+        val pmSlots = runCatching { processManager.getAllSlots() }.getOrNull().orEmpty()
+        val pmByInstance = pmSlots.filter { !it.assignedInstanceId.isNullOrEmpty() }
+            .associate { it.assignedInstanceId to it.slotIndex }
+        val leases = runCatching { slotLeases.all() }.getOrNull().orEmpty()
+        val leaseByInstance = leases.associateBy { it.instanceId }
+        _installedApps.value.forEach { app ->
+            val pmSlot = pmByInstance[app.instanceId]
+            val lease = leaseByInstance[app.instanceId]
+            out.add(
+                "slotdbg instance=${app.instanceId} pkg=${app.packageName} " +
+                    "jsonSlot=${app.processSlot} pmSlot=${pmSlot ?: "-"} " +
+                    "leaseSlot=${lease?.slot ?: "-"} " +
+                    "leaseStub=${lease?.stubClassName ?: "-"} " +
+                    "running=${app.isRunning}"
+            )
+        }
+        out.add("slotdbg pmOccupied=${pmSlots.count { it.isOccupied }}/${pmSlots.size} leases=${leases.size}")
+        return out
+    }
+
+    /**
      * Convenience: get current engine status.
      */
     fun getEngineStatus(): EngineStatus = _status.value
@@ -1931,7 +1982,22 @@ class VirtualEngine @Inject constructor(
                     }
 
                     apps.add(appWithIcon)
-                    processManager.allocateSlot(appWithIcon.instanceId)
+                    // 诊断（只采集，不改逻辑）：`allocateSlot` 返回"实际分配的槽"，
+                    // 而 `VirtualApp.processSlot` 是安装时写进 JSON 的旧值。两者不一致时，
+                    // 后续 `LaunchInput.slot` / `stubCandidates` 都会指向错误的 stub 池。
+                    // 见 docs/计划/计划-第二阶段-槽位缺陷与代理拆分.md §七
+                    val allocated = processManager.allocateSlot(appWithIcon.instanceId)
+                    if (allocated != appWithIcon.processSlot) {
+                        val msg = "slot-mismatch instance=${appWithIcon.instanceId} " +
+                            "jsonSlot=${appWithIcon.processSlot} allocated=$allocated"
+                        DiagnosticsHolder.error("slot", msg)
+                        DebugTrace.fail("slot", msg)
+                    } else {
+                        DiagnosticsHolder.stage(
+                            "slot",
+                            "slot-ok instance=${appWithIcon.instanceId} slot=$allocated",
+                        )
+                    }
 
                     // Re-register in VPMS on load (lightweight, from disk)
                     serviceManager.packageManager.registerPackageFromDisk(appWithIcon)

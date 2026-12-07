@@ -160,6 +160,9 @@ class CmdReceiver : BroadcastReceiver() {
                                     "slot=${it.processSlot} main=${it.mainActivity} apk=${it.apkPath}"
                         )
                     }
+                    // 诊断：把"三个真相"并排打出来（jsonSlot / pmSlot / leaseSlot）。
+                    // 只采集不改逻辑；判读用 run-as cat files/checks.log 里的 slotdbg 行。
+                    engine.debugSlotSnapshot().forEach { Log.i(TAG, it) }
                 } catch (t: Throwable) {
                     Log.e(TAG, "LIST failed: ${t.message}", t)
                 }
