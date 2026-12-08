@@ -848,6 +848,12 @@ class VirtualEngine @Inject constructor(
                 // 先标记占用 + 登记租约再启动：进程起来了但租约缺失会变成 ORPHAN（只能人工清理）
                 stubRegistry.markInUse(stubClass)
                 slotLeases.acquire(app.processSlot, instanceId, stubClass)
+                DiagnosticsHolder.stage(
+                    "slot",
+                    "stub-lease acquired instance=$instanceId slot=${app.processSlot} " +
+                        "stub=$stubClass owned=" + slotLeases.stubsOfInstance(instanceId)
+                        .joinToString(",") { it.stubClassName },
+                )
             }
 
             // 4. Build the swapped intent

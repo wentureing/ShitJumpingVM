@@ -113,4 +113,62 @@ class SlotLeaseRegistryTest {
         assertNull(registry.noteTaskId("ghost", 123))
         assertEquals(0, registry.all().size)
     }
+
+    @Test
+    fun `L10 acquire 幂等返回会话租约 但每次借的 stub 都累计`() {
+        registry.acquire(1, "inst-a", "stub-00", nowMs = 10L)
+        registry.acquire(1, "inst-a", "stub-01", nowMs = 20L)
+        registry.acquire(1, "inst-a", "stub-02", nowMs = 30L)
+
+        // 会话租约仍是第一条（幂等语义不变，SessionReusePolicy 依赖它）
+        assertEquals("stub-00", registry.byInstance("inst-a")?.stubClassName)
+        assertEquals(1, registry.all().size)
+        // 但三个 stub 都被记下，按获取时间升序
+        assertEquals(
+            listOf("stub-00", "stub-01", "stub-02"),
+            registry.stubsOfInstance("inst-a").map { it.stubClassName },
+        )
+        assertEquals(1, registry.byStub("stub-02")?.slot)
+    }
+
+    @Test
+    fun `L11 releaseStub 只清一条 不影响会话租约与其它 stub`() {
+        registry.acquire(1, "inst-a", "stub-00", nowMs = 10L)
+        registry.acquire(1, "inst-a", "stub-01", nowMs = 20L)
+
+        val released = registry.releaseStub("stub-01")
+
+        assertEquals("stub-01", released?.stubClassName)
+        assertNull(registry.byStub("stub-01"))
+        assertNull("再还一次是 no-op", registry.releaseStub("stub-01"))
+        // 会话租约与另一条 stub 仍在
+        assertEquals("stub-00", registry.byInstance("inst-a")?.stubClassName)
+        assertEquals(listOf("stub-00"), registry.stubsOfInstance("inst-a").map { it.stubClassName })
+    }
+
+    @Test
+    fun `L12 release 实例时清掉它占用的全部 stub`() {
+        registry.acquire(1, "inst-a", "stub-a0", nowMs = 1L)
+        registry.acquire(1, "inst-a", "stub-a1", nowMs = 2L)
+        registry.acquire(2, "inst-b", "stub-b0", nowMs = 3L)
+
+        registry.release("inst-a")
+
+        assertEquals(0, registry.stubsOfInstance("inst-a").size)
+        assertNull(registry.byStub("stub-a0"))
+        assertNull(registry.byStub("stub-a1"))
+        // 别的实例不受影响
+        assertEquals(listOf("stub-b0"), registry.stubsOfInstance("inst-b").map { it.stubClassName })
+    }
+
+    @Test
+    fun `L13 clear 同时清空 stub 索引`() {
+        registry.acquire(1, "inst-a", "stub-a0", nowMs = 1L)
+        registry.acquire(1, "inst-a", "stub-a1", nowMs = 2L)
+
+        registry.clear()
+
+        assertNull(registry.byStub("stub-a0"))
+        assertEquals(0, registry.stubsOfInstance("inst-a").size)
+    }
 }
