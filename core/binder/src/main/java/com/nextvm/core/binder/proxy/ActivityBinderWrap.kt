@@ -397,10 +397,23 @@ class ActivityBinderWrap private constructor(
         val proxy = ActivityManagerProxy.activeInstance
         val rewritten = proxy?.rewriteGuestStartIntent(intent)
         if (rewritten == null) {
+            // L2 观测（零行为变化）：一次打点就能看到 AMS `computeTargetTask()` 的全部输入。
+            // 判据对应 AOSP android15-release ActivityStarter:
+            //   ① resultTo==null && NEW_TASK  ⇒ return null ⇒ **新建 task** ⇒ START_SUCCESS
+            //   ② resultTo!=null (mSourceRecord) ⇒ 复用源 task ⇒ 可能 START_DELIVERED_TO_TOP(3)
+            //   ③ 无 NEW_TASK ⇒ 走 else 分支 ⇒ top!=null 时复用已有 task ⇒ 同样可能 code=3
             trace(
                 "start seen, not rewritten: cmp=" + intent.component +
                     " proxyPresent=" + (proxy != null) +
-                    " apps=[" + (proxy?.debugVirtualAppKeys() ?: "-") + "]"
+                    " apps=[" + (proxy?.debugVirtualAppKeys() ?: "-") + "]" +
+                    " flags=0x" + Integer.toHexString(intent.flags) +
+                    " newTask=" + ((intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0) +
+                    " singleTop=" + ((intent.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0) +
+                    " clearTop=" + ((intent.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0) +
+                    " resultTo=" + (resultTo != null) +
+                    " requestCode=" + requestCode +
+                    " slot=" + intent.getIntExtra(VirtualIntentExtras.PROCESS_SLOT, -1) +
+                    " instance=" + intent.getStringExtra(VirtualIntentExtras.INSTANCE_ID)
             )
             data.setDataPosition(0)
             val ok = real.transact(code, data, reply, flags)
