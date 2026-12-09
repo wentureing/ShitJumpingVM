@@ -135,6 +135,33 @@ class CmdReceiver : BroadcastReceiver() {
                 Log.i(TAG, "UNINSTALL $pkg -> $r")
             }
 
+            ACTION_KILL_PROCESS_ONLY -> {
+                // **测试专用**：只杀 guest 进程，不动租约/槽位/stub ⇒ 人为制造 STALE。
+                // 存在的理由：正常使用中 STALE 来自"guest 自己退出/崩溃/系统回收"，都不受控；
+                // 而 `run-as com.nextvm.app kill` 会因 SELinux（runas_app 域 → untrusted_app 域）
+                // 报 Operation not permitted。在容器进程内 killProcess 才是同域操作，必定成功。
+                val instance = intent.getStringExtra("instance")
+                if (instance.isNullOrBlank()) {
+                    Log.w(TAG, "KILL_PROCESS_ONLY: missing --es instance")
+                    return
+                }
+                val st = engine.slotStatus(force = true).firstOrNull { it.instanceId == instance }
+                val pid = st?.pid ?: 0
+                if (pid <= 0) {
+                    DiagnosticsHolder.stage(
+                        "slot",
+                        "kill-process-only instance=$instance skipped (no pid, state=${st?.state})",
+                    )
+                    return
+                }
+                android.os.Process.killProcess(pid)
+                DiagnosticsHolder.stage(
+                    "slot",
+                    "kill-process-only instance=$instance pid=$pid " +
+                        "(lease/stub deliberately kept ⇒ next reconcile should see STALE)",
+                )
+            }
+
             ACTION_STOP -> {
                 // 真正停实例：逻辑终止 + 杀真实进程（否则下次 LAUNCH 复用旧进程、拿不到新 bind）
                 val instance = intent.getStringExtra("instance")
@@ -564,6 +591,16 @@ class CmdReceiver : BroadcastReceiver() {
         const val ACTION_LAUNCH_ACTIVITY = "com.nextvm.cmd.LAUNCH_ACTIVITY"
         const val ACTION_UNINSTALL = "com.nextvm.cmd.UNINSTALL"
         const val ACTION_STOP = "com.nextvm.cmd.STOP"
+        /**
+         * **测试专用**：只杀 guest 进程，不动租约/槽位/stub ⇒ 人为制造 STALE。
+         *
+         * `adb shell am broadcast -n com.nextvm.app/.CmdReceiver \
+         *     -a com.nextvm.cmd.KILL_PROCESS_ONLY --es instance <instanceId>`
+         *
+         * 为什么需要它：正常使用中 STALE 来自"guest 自己退出 / 崩溃 / 系统回收"，
+         * 都不受外部控制；而 `run-as` 域 kill `untrusted_app` 域进程会被 SELinux 拒绝。
+         */
+        const val ACTION_KILL_PROCESS_ONLY = "com.nextvm.cmd.KILL_PROCESS_ONLY"
         const val ACTION_LIST = "com.nextvm.cmd.LIST"
         /**
          * 列出当前实例与它们各自的 task（只读，幂等）。
