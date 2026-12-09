@@ -63,7 +63,7 @@ class ProcessSlotsViewModel @Inject constructor(
             is Intent.Refresh -> refresh()
             is Intent.BringToFront -> {
                 val id = intent.instanceId ?: return
-                act("Brought slot to front") { engine.bringToFront(id) }
+                act("Brought instance to front") { engine.bringToFront(id) > 0 }
             }
             is Intent.CloseWindow -> act("Closed window ${intent.taskId}") {
                 engine.closeWindow(intent.taskId)

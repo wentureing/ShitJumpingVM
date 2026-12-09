@@ -1419,25 +1419,33 @@ class VirtualEngine @Inject constructor(
         return closed
     }
 
-    /** 把该实例当前会话的 task 带到前台（UI 的"进入"）；返回是否真的成功。 */
+    /**
+     * 把该实例的窗口切到前台。`taskId` 传 0 时取该实例的**第一个**窗口。
+     *
+     * 多窗口精确选择（按 `lastActiveTime` 挑最近活动的那个）排在"多任务适配"，见
+     * `计划-第二阶段-进程与生命周期治理.md` §13.2 P3，本轮不做。
+     *
+     * @return 实际切到前台的 taskId；0 = 失败（无租约 / 无窗口 / moveToFront 失败）
+     */
     @Synchronized
-    fun bringToFront(instanceId: String): Boolean {
+    fun bringToFront(instanceId: String, taskId: Int = 0): Int {
         val lease = slotLeases.byInstance(instanceId)
         if (lease == null) {
             DiagnosticsHolder.stage("slot", "bringToFront no-lease instance=$instanceId")
-            return false
+            return 0
         }
-        val st = slotStatus().firstOrNull {
+        val st = slotStatus(force = true).firstOrNull {
             it.slot == lease.slot && it.instanceId == instanceId
         }
-        val taskId = st?.taskId ?: 0
-        val ok = bringTaskToFront(taskId)
+        val target = if (taskId > 0) taskId else st?.taskId ?: 0
+        val ok = bringTaskToFront(target)
         // UI 的"Bring to front"成败必须落盘：否则按钮只弹提示、看不出到底有没有生效
         DiagnosticsHolder.stage(
             "slot",
-            "bringToFront instance=$instanceId slot=${lease.slot} task=$taskId ok=$ok",
+            "bringToFront instance=$instanceId slot=${lease.slot} " +
+                "task=$target candidates=${st?.tasks?.map { it.taskId }} requested=$taskId ok=$ok",
         )
-        return ok
+        return if (ok) target else 0
     }
 
     /**

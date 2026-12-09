@@ -142,6 +142,21 @@ class CmdReceiver : BroadcastReceiver() {
                 DiagnosticsHolder.stage("slot", "launch-new pkg=$pkg instance=${app.instanceId} -> $r")
             }
 
+            ACTION_BRING_TO_FRONT -> {
+                // 切前台。--ei taskId 可指定窗口；不传则取该实例的第一个窗口。
+                val instance = intent.getStringExtra("instance")
+                if (instance.isNullOrBlank()) {
+                    Log.w(TAG, "BRING_TO_FRONT: missing --es instance")
+                    return
+                }
+                val taskId = intent.getIntExtra("taskId", 0)
+                val front = engine.bringToFront(instance, taskId)
+                DiagnosticsHolder.stage(
+                    "slot",
+                    "cmd-bring-to-front instance=$instance requested=$taskId front=$front",
+                )
+            }
+
             ACTION_RECONCILE -> {
                 // 手动触发一次全量惰性回收，用于验证"STALE 是否被清掉"，不必等下一次 LAUNCH。
                 // 只读语义不变：它做的仍然是 releaseSlots 那套（清 task → 释放租约 → 还 stub + 释放槽位）。
@@ -626,6 +641,15 @@ class CmdReceiver : BroadcastReceiver() {
          * `adb shell am broadcast -n com.nextvm.app/.CmdReceiver -a com.nextvm.cmd.RECONCILE`
          */
         const val ACTION_RECONCILE = "com.nextvm.cmd.RECONCILE"
+        /**
+         * 把实例的窗口切到前台。
+         *
+         * `adb shell am broadcast -n com.nextvm.app/.CmdReceiver \
+         *     -a com.nextvm.cmd.BRING_TO_FRONT --es instance <id> [--ei taskId N]`
+         *
+         * 不传 `taskId` 时取该实例的第一个窗口（多窗口精确选择排在"多任务适配"，不紧急）。
+         */
+        const val ACTION_BRING_TO_FRONT = "com.nextvm.cmd.BRING_TO_FRONT"
         const val ACTION_UNINSTALL = "com.nextvm.cmd.UNINSTALL"
         const val ACTION_STOP = "com.nextvm.cmd.STOP"
         /**
