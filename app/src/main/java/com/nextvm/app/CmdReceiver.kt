@@ -125,6 +125,30 @@ class CmdReceiver : BroadcastReceiver() {
                 else Log.i(TAG, "LAUNCH_ACTIVITY $pkg/$activity -> $r")
             }
 
+            ACTION_LAUNCH_NEW -> {
+                // 等价于 Launcher 长按"新开"：forceNewSession=true ⇒ 借一个新 stub、开一个新窗口。
+                // 命令行无法长按，所以必须有一条命令能造出"同一实例多个窗口/多个 stub 占用"的状态。
+                val pkg = intent.getStringExtra("pkg")
+                if (pkg.isNullOrBlank()) {
+                    Log.w(TAG, "LAUNCH_NEW: missing --es pkg")
+                    return
+                }
+                val app = engine.getInstalledApps().firstOrNull { it.packageName == pkg }
+                if (app == null) {
+                    DiagnosticsHolder.stage("slot", "launch-new skipped: $pkg not installed")
+                    return
+                }
+                val r = engine.launchApp(app.instanceId, forceNewSession = true)
+                DiagnosticsHolder.stage("slot", "launch-new pkg=$pkg instance=${app.instanceId} -> $r")
+            }
+
+            ACTION_RECONCILE -> {
+                // 手动触发一次全量惰性回收，用于验证"STALE 是否被清掉"，不必等下一次 LAUNCH。
+                // 只读语义不变：它做的仍然是 releaseSlots 那套（清 task → 释放租约 → 还 stub + 释放槽位）。
+                val n = engine.reconcileSlots()
+                DiagnosticsHolder.stage("slot", "manual-reconcile reclaimed=$n")
+            }
+
             ACTION_UNINSTALL -> {
                 val pkg = intent.getStringExtra("pkg")
                 if (pkg.isNullOrBlank()) {
@@ -589,6 +613,19 @@ class CmdReceiver : BroadcastReceiver() {
         const val ACTION_INSTALL = "com.nextvm.cmd.INSTALL"
         const val ACTION_LAUNCH = "com.nextvm.cmd.LAUNCH"
         const val ACTION_LAUNCH_ACTIVITY = "com.nextvm.cmd.LAUNCH_ACTIVITY"
+        /**
+         * 等价于 Launcher 长按"新开"（`forceNewSession = true`）：借新 stub、开新窗口。
+         *
+         * `adb shell am broadcast -n com.nextvm.app/.CmdReceiver \
+         *     -a com.nextvm.cmd.LAUNCH_NEW --es pkg mark.via`
+         */
+        const val ACTION_LAUNCH_NEW = "com.nextvm.cmd.LAUNCH_NEW"
+        /**
+         * 手动触发一次 `reconcileSlots()`（全量惰性回收），用于立即验证 STALE 是否被清。
+         *
+         * `adb shell am broadcast -n com.nextvm.app/.CmdReceiver -a com.nextvm.cmd.RECONCILE`
+         */
+        const val ACTION_RECONCILE = "com.nextvm.cmd.RECONCILE"
         const val ACTION_UNINSTALL = "com.nextvm.cmd.UNINSTALL"
         const val ACTION_STOP = "com.nextvm.cmd.STOP"
         /**
