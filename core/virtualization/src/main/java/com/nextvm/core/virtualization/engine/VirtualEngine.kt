@@ -961,8 +961,8 @@ class VirtualEngine @Inject constructor(
         // **先清 AMS 任务，再 SIGKILL**：反过来时 Activity 已处于"进程已死"的怪异状态，
         // finishAndRemoveTask 可能失败；而且 AMS 的 TaskRecord 残留会让下次 LAUNCH
         // 拿到 START_DELIVERED_TO_TOP(3) ⇒ 不创建进程 ⇒ 静默失败。
-        // 判据用 **instanceId**（不是 slot / 类名）—— 见 cleanupInstanceTasks 的 KDoc。
-        val closed = runCatching { cleanupInstanceTasks(instanceId) }.getOrDefault(0)
+        // 判据用 **instanceId**（不是 slot / 类名）—— 见 closeWindowsOfInstance 的 KDoc。
+        val closed = runCatching { closeWindowsOfInstance(instanceId) }.getOrDefault(0)
         DiagnosticsHolder.stage(
             "slot",
             "stop cleanup-instance instance=$instanceId closedTasks=$closed",
@@ -1248,7 +1248,7 @@ class VirtualEngine @Inject constructor(
         }
         if (plan.releaseLeases.isEmpty() && plan.releaseStubsForSlots.isEmpty()) return 0
         // **三阶段顺序，三个依赖互相冲突，只能这样排：**
-        //  阶段1 清 task：`cleanupSlot` → `slotStatus` → `SlotReconciler` 要靠**租约**才判得出 STALE
+        //  阶段1 清 task：`closeWindowsOfSlot` → `slotStatus` → `SlotReconciler` 要靠**租约**才判得出 STALE
         //        （无租约 + 无进程 = 不加入 statuses），所以必须最先做。
         //        stub 归还也要在清 task 之后：stub 一旦归还，下次 LAUNCH 可能分配到同一个 stub
         //        Activity，而它的 TaskRecord 还在栈顶 ⇒ START_DELIVERED_TO_TOP(3) ⇒ 静默失败。
@@ -1256,7 +1256,7 @@ class VirtualEngine @Inject constructor(
         //        永远不成立（STALE 实例此时还映射着该 slot）⇒ stub 从不归还。
         //  阶段3 归还 stub + 释放槽位：此时守卫才成立。
         val closedBySlot = plan.releaseStubsForSlots.associateWith { slot ->
-            runCatching { cleanupSlot(slot) }.getOrDefault(0)
+            runCatching { closeWindowsOfSlot(slot) }.getOrDefault(0)
         }
         for (lease in plan.releaseLeases) {
             slotLeases.release(lease.instanceId)
@@ -1281,8 +1281,8 @@ class VirtualEngine @Inject constructor(
         return plan.releaseLeases.size
     }
 
-    /** 关闭单个 task：只清这一个，不杀进程、不影响同 guest 的其它 task；归还它独占的 stub。 */
-    fun cleanupTask(taskId: Int): Boolean {
+    /** L1 关一个窗口（= 一个 AMS task）：只清它，不杀进程；归还它独占的 stub。 */
+    fun closeWindow(taskId: Int): Boolean {
         if (taskId <= 0) return false
         // 清掉之前先记下它用的是哪个 stub —— finishAndRemoveTask 之后就查不到了
         val stubOfTask = runCatching { SlotStatusProbe.appTasks(context) }
@@ -1300,7 +1300,7 @@ class VirtualEngine @Inject constructor(
         }.getOrElse { t ->
             DiagnosticsHolder.error(
                 "slot",
-                "cleanupTask failed task=$taskId: " + t.javaClass.simpleName,
+                "closeWindow failed task=$taskId: " + t.javaClass.simpleName,
                 t,
             )
             false
@@ -1339,54 +1339,83 @@ class VirtualEngine @Inject constructor(
      * 只有 `INSTANCE_ID` 是"实例"的权威键。见
      * `docs/输出/记录/记录-20261203-槽位与路由缺陷.md` §十。
      *
-     * 多任务场景：本方法是"停整个实例"的语义；只关一个用 [cleanupTask]。
+     * 多任务场景：本方法是"关掉该实例的全部窗口"（L1）；要连进程一起停用 [stopApp]。
      */
     @Synchronized
-    fun cleanupInstanceTasks(instanceId: String): Int {
+    fun closeWindowsOfInstance(instanceId: String): Int {
         if (instanceId.isBlank()) return 0
         val refs = runCatching { SlotStatusProbe.appTasks(context) }.getOrDefault(emptyList())
             .filter { it.instanceId == instanceId }
             .map { it.taskId }
             .distinct()
-        val closed = refs.count { cleanupTask(it) }
+        val closed = refs.count { closeWindow(it) }
         DiagnosticsHolder.stage(
             "slot",
-            "cleanup-instance instance=$instanceId found=${refs.size} closed=$closed",
+            "close-windows-of-instance instance=$instanceId found=${refs.size} closed=$closed",
         )
         return closed
     }
 
     /**
-     * 兼容旧入口（UI 按 slot 关）：先按 `instanceId` 清，**清到 0 个时退回按 taskRefs 清**。
+     * L1 按 slot 关掉它的全部窗口（内部用；`reconcileSlots` 清 STALE 时调）。
      *
-     * 为什么必须兜底：`CONFLICT` 场景下 task 的 `baseIntent` 被后来者覆盖，
-     * 它的 `instanceId` 与租约对不上（实测 slot 0 租约是 via，task 却是 probe 的），
-     * 此时 [cleanupInstanceTasks] 匹配不到任何 task。
-     * 若这里直接 return，兜底永远到不了 ⇒ 残留 task 永久留着 ⇒ 下次 LAUNCH 又 `code=3`。
+     * 先按 `instanceId` 清，**清到 0 个时退回按 taskRefs 清**：`CONFLICT` 场景下 task 的
+     * `baseIntent` 被后来者覆盖，它的 `instanceId` 与租约对不上（实测 slot 0 租约是 via，
+     * task 却是 probe 的），此时 [closeWindowsOfInstance] 匹配不到任何 task。
+     * 若直接 return，兜底永远到不了 ⇒ 残留 task 永久留着 ⇒ 下次 LAUNCH 又 `code=3`。
      * 见 `docs/输出/记录/记录-20261203-槽位与路由缺陷.md` §十一。
      */
     @Synchronized
-    fun cleanupSlot(slot: Int): Int {
+    fun closeWindowsOfSlot(slot: Int): Int {
         val st = slotStatus(force = true).firstOrNull { it.slot == slot }
         val instanceId = st?.instanceId
-        // 细分打点：定位"清到 0 个"到底是哪一步断的
         DiagnosticsHolder.stage(
             "slot",
-            "cleanup-slot-enter slot=$slot state=${st?.state} " +
+            "close-windows-of-slot-enter slot=$slot state=${st?.state} " +
                 "instance=${instanceId ?: "-"} tasks=${st?.tasks?.size ?: -1}",
         )
         if (!instanceId.isNullOrBlank()) {
-            val byInstance = cleanupInstanceTasks(instanceId)
+            val byInstance = closeWindowsOfInstance(instanceId)
             DiagnosticsHolder.stage(
                 "slot",
-                "cleanup-slot-byInstance slot=$slot instance=$instanceId closed=$byInstance",
+                "close-windows-of-slot-byInstance slot=$slot instance=$instanceId closed=$byInstance",
             )
             if (byInstance > 0) return byInstance
         }
         val targets = st?.tasks?.map { it.taskId } ?: return 0
-        DiagnosticsHolder.stage("slot", "cleanup-slot-fallback slot=$slot tasks=${targets.size}")
-        val closed = targets.count { cleanupTask(it) }
-        DiagnosticsHolder.stage("slot", "cleanup-slot-fallback-result slot=$slot closed=$closed")
+        DiagnosticsHolder.stage("slot", "close-windows-of-slot-fallback slot=$slot tasks=${targets.size}")
+        val closed = targets.count { closeWindow(it) }
+        DiagnosticsHolder.stage("slot", "close-windows-of-slot-fallback-result slot=$slot closed=$closed")
+        return closed
+    }
+
+    /**
+     * L2 **用户"清理槽位"**：停掉该槽的实例（清窗口 → 杀进程 → 释放槽位/租约/stub）。
+     *
+     * 用户 2026-12-08 定：「用户在 UI 上点的关闭是明确指令，执行到底」；
+     * guest 内按返回键不走这里（那条路径由 `SessionReusePolicy` 走 `REUSE_STUB`，进程留着）。
+     *
+     * 委托 [stopApp] 而不是重写一遍：L2 只能有一份实现，否则必然分叉。
+     */
+    @Synchronized
+    fun closeSlot(slot: Int): Int {
+        val instanceId = slotStatus(force = true).firstOrNull { it.slot == slot }?.instanceId
+        if (!instanceId.isNullOrBlank()) {
+            val ok = stopApp(instanceId) is VmResult.Success
+            DiagnosticsHolder.stage("slot", "close-slot slot=$slot instance=$instanceId stopped=$ok")
+            return if (ok) 1 else 0
+        }
+        // 兜底（ORPHAN / CONFLICT：无 instanceId，只知道 slot）：清窗口 + 还 stub + 释放槽位。
+        // 进程无从杀 —— GuestProcessStopper 要 pkg，此状态 packageName 为 null。
+        val targets = slotStatus(force = true).firstOrNull { it.slot == slot }?.tasks?.map { it.taskId }
+            ?: return 0
+        val closed = targets.count { closeWindow(it) }
+        if (::stubRegistry.isInitialized) stubRegistry.releaseAllStubsForSlot(slot)
+        processManager.releaseSlot(slot)
+        DiagnosticsHolder.stage(
+            "slot",
+            "close-slot-fallback slot=$slot closedTasks=$closed (no instanceId)",
+        )
         return closed
     }
 

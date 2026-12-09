@@ -651,10 +651,8 @@ class ActivityThreadHook(
             // gets its resources replaced.
             registerPendingResourceInjection(instanceId, apkPath, targetPackage)
 
-            // === STEP 4: Register pending VirtualContext wrapping ===
-            // The VirtualContext is attached after Activity.attach() is called.
-            // We track that this launch needs context replacement.
-            registerPendingContextWrap(instanceId, targetPackage, processSlot)
+            // === STEP 4: VirtualContext 包裹在 Activity.attach() 之后、由下面注册的
+            // Instrumentation hook 完成；此处无需额外登记（`lastLaunch*` 已覆盖）。
 
             // === STEP 5: Register Instrumentation hook for post-create injection ===
             // Hook Instrumentation.callActivityOnCreate to inject resources + context
@@ -672,31 +670,14 @@ class ActivityThreadHook(
 
     // ==================== Post-Swap Injection Helpers ====================
 
-    /**
-     * Pending resource injections: instanceId -> (apkPath, packageName)
-     * Consumed after Activity is created.
-     */
-    private val pendingResourceInjections = mutableMapOf<String, Triple<String, String, String>>()
-
-    /**
-     * Pending context wraps: instanceId -> (packageName, processSlot)
-     */
-    private val pendingContextWraps = mutableMapOf<String, Pair<String, Int>>()
-
     private var instrumentationHooked = false
 
     private fun registerPendingResourceInjection(instanceId: String, apkPath: String, packageName: String) {
-        pendingResourceInjections[instanceId] = Triple(instanceId, apkPath, packageName)
         // Also store in a "last launch" field so Instrumentation hook can find it
         lastLaunchInstanceId = instanceId
         lastLaunchApkPath = apkPath
         lastLaunchPackageName = packageName
         Timber.tag(TAG).d("Registered pending resource injection for $instanceId")
-    }
-
-    private fun registerPendingContextWrap(instanceId: String, packageName: String, processSlot: Int) {
-        pendingContextWraps[instanceId] = Pair(packageName, processSlot)
-        Timber.tag(TAG).d("Registered pending context wrap for $instanceId")
     }
 
     @Volatile internal var lastLaunchInstanceId: String? = null
@@ -1476,7 +1457,7 @@ class ActivityThreadHook(
             // ⇒ getPackageName() 返回宿主包名（探针 env.identityReady=false 的根因之一）。
             val msg = "preCreate SKIP ${activity::class.java.name}: " +
                 "instanceId=$instanceId apkPathNull=${apkPath == null} " +
-                "packageName=$packageName pendingWraps=${pendingContextWraps.keys}"
+                "packageName=$packageName"
             Timber.tag(TAG).w(msg)
             com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb.log(msg)
             return
@@ -1586,8 +1567,6 @@ class ActivityThreadHook(
         }
 
         // Clear pending data
-        pendingResourceInjections.remove(instanceId)
-        pendingContextWraps.remove(instanceId)
         lastLaunchInstanceId = null
         lastLaunchApkPath = null
         lastLaunchPackageName = null

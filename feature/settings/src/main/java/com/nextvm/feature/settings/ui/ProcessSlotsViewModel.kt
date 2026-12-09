@@ -37,11 +37,11 @@ class ProcessSlotsViewModel @Inject constructor(
         /** 把该实例当前会话切到前台（不新开 task）。 */
         data class BringToFront(val instanceId: String?) : Intent()
 
-        /** 只关这一个 task（不杀进程、不影响同 guest 的其它 task）。 */
-        data class CleanupTask(val taskId: Int) : Intent()
+        /** L1 关这一个窗口（不杀进程、不影响同 guest 的其它窗口）。 */
+        data class CloseWindow(val taskId: Int) : Intent()
 
-        /** 关掉该 slot 下的全部 task（逐个；仍不杀进程）。 */
-        data class CleanupSlot(val slot: Int) : Intent()
+        /** L2 **用户"关闭"该 slot**：停掉它的实例（清窗口 → 杀进程 → 释放槽位/租约/stub）。 */
+        data class CloseSlot(val slot: Int) : Intent()
     }
 
     sealed class Effect {
@@ -65,11 +65,11 @@ class ProcessSlotsViewModel @Inject constructor(
                 val id = intent.instanceId ?: return
                 act("Brought slot to front") { engine.bringToFront(id) }
             }
-            is Intent.CleanupTask -> act("Closed task ${intent.taskId}") {
-                engine.cleanupTask(intent.taskId)
+            is Intent.CloseWindow -> act("Closed window ${intent.taskId}") {
+                engine.closeWindow(intent.taskId)
             }
-            is Intent.CleanupSlot -> act("Closed tasks in slot ${intent.slot}") {
-                engine.cleanupSlot(intent.slot) > 0
+            is Intent.CloseSlot -> act("Stopped slot ${intent.slot}") {
+                engine.closeSlot(intent.slot) > 0
             }
         }
     }

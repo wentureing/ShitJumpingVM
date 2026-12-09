@@ -132,11 +132,11 @@ fun ProcessSlotsScreen(
                                 ProcessSlotsViewModel.Intent.BringToFront(status.instanceId)
                             )
                         },
-                        onCleanupSlot = {
-                            viewModel.onIntent(ProcessSlotsViewModel.Intent.CleanupSlot(status.slot))
+                        onCloseSlot = {
+                            viewModel.onIntent(ProcessSlotsViewModel.Intent.CloseSlot(status.slot))
                         },
-                        onCleanupTask = { taskId ->
-                            viewModel.onIntent(ProcessSlotsViewModel.Intent.CleanupTask(taskId))
+                        onCloseWindow = { taskId ->
+                            viewModel.onIntent(ProcessSlotsViewModel.Intent.CloseWindow(taskId))
                         }
                     )
                 }
@@ -151,8 +151,8 @@ private fun SlotRow(
     expanded: Boolean,
     onToggle: () -> Unit,
     onBringToFront: () -> Unit,
-    onCleanupSlot: () -> Unit,
-    onCleanupTask: (Int) -> Unit,
+    onCloseSlot: () -> Unit,
+    onCloseWindow: (Int) -> Unit,
 ) {
     ElevatedCard(
         modifier = Modifier
@@ -200,9 +200,9 @@ private fun SlotRow(
                 ) { Text("Bring to front") }
                 Spacer(modifier = Modifier.width(8.dp))
                 OutlinedButton(
-                    onClick = onCleanupSlot,
+                    onClick = onCloseSlot,
                     enabled = status.tasks.isNotEmpty()
-                ) { Text("Close all tasks") }
+                ) { Text("Stop instance") }
             }
             if (expanded && status.tasks.isNotEmpty()) {
                 Text(
@@ -212,7 +212,7 @@ private fun SlotRow(
                     modifier = Modifier.padding(top = 10.dp)
                 )
                 status.tasks.forEach { task ->
-                    TaskRow(task = task, onClose = { onCleanupTask(task.taskId) })
+                    TaskRow(task = task, onClose = { onCloseWindow(task.taskId) })
                 }
             }
         }
