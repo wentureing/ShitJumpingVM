@@ -192,6 +192,19 @@ class CmdReceiver : BroadcastReceiver() {
                             DiagnosticsHolder.stage("tasks", tl)
                         }
                     }
+                    // 按实例聚合：一个实例占了哪些槽 / 多少 task。
+                    // 多进程接入后同一个 instanceId 会出现在多个 slot，这一行就是它的主视图。
+                    rows.filter { it.instanceId != null }
+                        .groupBy { it.instanceId!! }
+                        .forEach { (inst, list) ->
+                            val il = "INSTANCE instance=$inst " +
+                                "pkg=${list.firstOrNull()?.packageName ?: "-"} " +
+                                "slots=${list.map { it.slot }} " +
+                                "states=${list.map { it.state }} " +
+                                "tasks=${list.sumOf { it.taskCount }}"
+                            Log.i(TAG, il)
+                            DiagnosticsHolder.stage("tasks", il)
+                        }
                 } catch (t: Throwable) {
                     Log.e(TAG, "TASKS failed: ${t.message}", t)
                     DiagnosticsHolder.error("tasks", "TASKS failed: ${t.message}", t)

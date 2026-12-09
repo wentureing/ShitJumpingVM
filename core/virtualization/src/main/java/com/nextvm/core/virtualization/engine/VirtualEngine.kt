@@ -1083,6 +1083,17 @@ class VirtualEngine @Inject constructor(
             if (app.processSlot >= 0) {
                 processManager.releaseSlot(app.processSlot)
             }
+            // 实例都没了，租约和 stub 记录必须一起清，否则 `byInstance` 永远查得到
+            // 一条指向已删实例的租约（会变成 STALE 噪音）。
+            // stub 本身按槽整批归还（同一 slot 无其它实例时才还）。
+            slotLeases.release(instanceId)
+            runningApps.remove(instanceId)
+            if (::stubRegistry.isInitialized &&
+                app.processSlot >= 0 &&
+                runningApps.values.none { it == app.processSlot }
+            ) {
+                stubRegistry.releaseAllStubsForSlot(app.processSlot)
+            }
 
             // Remove from installed list
             val current = _installedApps.value.toMutableList()
@@ -1236,45 +1247,55 @@ class VirtualEngine @Inject constructor(
             return 0
         }
         if (plan.releaseLeases.isEmpty() && plan.releaseStubsForSlots.isEmpty()) return 0
-        // **顺序不能反：先清 task/stub，再释放租约。**
-        // 因为 `cleanupSlot` → `slotStatus` → `SlotReconciler` 要靠**租约**才能把该槽判成 STALE
-        // （无租约 + 无进程 = 不加入 statuses）。先释放租约的话，`cleanupSlot` 里
-        // `firstOrNull { it.slot == slot }` 会返回 null ⇒ 直接 return 0 ⇒ 任务清不掉。
-        // 实测：`cleanup-slot-enter slot=0 state=null instance=- tasks=-1`
-        // 见 docs/输出/记录/记录-20261203-槽位与路由缺陷.md §十一
-        for (slot in plan.releaseStubsForSlots) {
-            // 再往内一层：**先清 AMS 任务，再归还 stub**。
-            // stub 一旦归还，下一次 LAUNCH 可能分配到同一个 stub Activity；
-            // 而 AMS 里它的 TaskRecord 还在栈顶 ⇒ startActivity 返回
-            // START_DELIVERED_TO_TOP(3) ⇒ 不新建 Activity、不创建进程 ⇒ 静默失败。
-            val closed = runCatching { cleanupSlot(slot) }.getOrDefault(0)
-            if (::stubRegistry.isInitialized && runningApps.values.none { it == slot }) {
-                stubRegistry.releaseAllStubsForSlot(slot)
-            }
-            DiagnosticsHolder.stage("slot", "reconcile cleanup-slot slot=$slot closedTasks=$closed")
+        // **三阶段顺序，三个依赖互相冲突，只能这样排：**
+        //  阶段1 清 task：`cleanupSlot` → `slotStatus` → `SlotReconciler` 要靠**租约**才判得出 STALE
+        //        （无租约 + 无进程 = 不加入 statuses），所以必须最先做。
+        //        stub 归还也要在清 task 之后：stub 一旦归还，下次 LAUNCH 可能分配到同一个 stub
+        //        Activity，而它的 TaskRecord 还在栈顶 ⇒ START_DELIVERED_TO_TOP(3) ⇒ 静默失败。
+        //  阶段2 释放租约/内存态：必须在阶段3之前，否则 `runningApps.values.none { it == slot }`
+        //        永远不成立（STALE 实例此时还映射着该 slot）⇒ stub 从不归还。
+        //  阶段3 归还 stub + 释放槽位：此时守卫才成立。
+        val closedBySlot = plan.releaseStubsForSlots.associateWith { slot ->
+            runCatching { cleanupSlot(slot) }.getOrDefault(0)
         }
         for (lease in plan.releaseLeases) {
             slotLeases.release(lease.instanceId)
             runningApps.remove(lease.instanceId)
             updateAppState(lease.instanceId) { it.copy(isRunning = false) }
         }
+        for (slot in plan.releaseStubsForSlots) {
+            val closed = closedBySlot[slot] ?: 0
+            DiagnosticsHolder.stage("slot", "reconcile cleanup-slot slot=$slot closedTasks=$closed")
+            if (!::stubRegistry.isInitialized || runningApps.values.any { it == slot }) continue
+            stubRegistry.releaseAllStubsForSlot(slot)
+            processManager.releaseSlot(slot)
+            DiagnosticsHolder.stage(
+                "slot",
+                "reconcile reclaimed slot=$slot stubs+slot freed closedTasks=$closed",
+            )
+        }
         DiagnosticsHolder.stage(
             "slot",
-            "reclaimed stale leases=${plan.releaseLeases.size} stubs=${plan.releaseStubsForSlots}",
+            "reclaimed stale leases=${plan.releaseLeases.size} slots=${plan.releaseStubsForSlots}",
         )
         return plan.releaseLeases.size
     }
 
-    /** 关闭单个 task：只清这一个，不杀进程、不影响同 guest 的其它 task。 */
+    /** 关闭单个 task：只清这一个，不杀进程、不影响同 guest 的其它 task；归还它独占的 stub。 */
     fun cleanupTask(taskId: Int): Boolean {
         if (taskId <= 0) return false
-        return runCatching {
+        // 清掉之前先记下它用的是哪个 stub —— finishAndRemoveTask 之后就查不到了
+        val stubOfTask = runCatching { SlotStatusProbe.appTasks(context) }
+            .getOrDefault(emptyList())
+            .firstOrNull { it.taskId == taskId }
+            ?.topComponent
+        val ok = runCatching {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
                 ?: return@runCatching false
             val task = am.appTasks.firstOrNull { it.taskInfo.taskId == taskId }
                 ?: return@runCatching false
             task.finishAndRemoveTask()
-            DiagnosticsHolder.stage("slot", "closed task=$taskId")
+            DiagnosticsHolder.stage("slot", "closed task=$taskId stub=${stubOfTask ?: "-"}")
             true
         }.getOrElse { t ->
             DiagnosticsHolder.error(
@@ -1284,6 +1305,29 @@ class VirtualEngine @Inject constructor(
             )
             false
         }
+        if (ok) releaseStubIfUnused(stubOfTask)
+        return ok
+    }
+
+    /**
+     * 归还一个**已无 task 指向**的 stub（stub 占用 + 租约记录必须成对清）。
+     *
+     * 成对的理由：若只归还 stub 不作废租约，租约会指向一个可能被别的会话借走的 stub 类
+     * ⇒ 两个会话共用同一 `taskAffinity` ⇒ AMS 折叠进同一个 task。
+     */
+    private fun releaseStubIfUnused(stubClass: String?) {
+        if (stubClass.isNullOrBlank() || !::stubRegistry.isInitialized) return
+        val stillUsed = runCatching { SlotStatusProbe.appTasks(context) }
+            .getOrDefault(emptyList())
+            .any { it.topComponent == stubClass }
+        if (stillUsed) return
+        stubRegistry.releaseStub(stubClass)
+        val lease = slotLeases.releaseStub(stubClass)
+        DiagnosticsHolder.stage(
+            "slot",
+            "released stub=$stubClass leaseSlot=${lease?.slot ?: "-"} " +
+                "instance=${lease?.instanceId ?: "-"}",
+        )
     }
 
     /**
