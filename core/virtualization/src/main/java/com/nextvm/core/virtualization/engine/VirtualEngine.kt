@@ -9,6 +9,7 @@ import android.os.Bundle
 import com.nextvm.core.binder.BinderProxyManager
 import com.nextvm.core.binder.VirtualCallerResolver
 import com.nextvm.core.binder.proxy.ActivityBinderWrap
+import com.nextvm.core.binder.proxy.ActivityManagerProxy
 import com.nextvm.core.binder.proxy.ContentResolverProxy
 import com.nextvm.core.binder.proxy.SystemServiceProxyManager
 import com.nextvm.core.common.AndroidCompat
@@ -395,6 +396,15 @@ class VirtualEngine @Inject constructor(
             // (Skip StubRegistry if already initialized by installActivityThreadHookEarly)
             if (!::stubRegistry.isInitialized) {
                 stubRegistry = StubRegistry()
+            }
+            // fold-retry 的替代 stub 必须从**空闲池**里选（旧实现是算术 +1，会撞占用）。
+            // 注入点放在这里：stubRegistry 已就绪，且早于任何 startActivity。
+            ActivityManagerProxy.activeInstance?.stubAllocator = { current ->
+                SlotReconciler.parseSlotFromStubClass(current)?.let { slot ->
+                    stubRegistry.candidatesFor(slot, "standard")
+                        .firstOrNull { it != current }
+                        ?.also { stubRegistry.markInUse(it) }
+                }
             }
             sandboxManager = SandboxManager(context, virtualRoot)
             processManager = VirtualProcessManager(VirtualConstants.MAX_PROCESS_SLOTS)

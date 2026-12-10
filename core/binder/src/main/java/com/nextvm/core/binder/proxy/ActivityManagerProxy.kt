@@ -406,17 +406,29 @@ class ActivityManagerProxy(
     }
 
     /**
+     * 为"fold-retry"挑一个**可用**的替代 Standard stub。
+     *
+     * 由 `VirtualEngine` 注入（它能访问 `StubRegistry` 的占用表）。**必须返回"已 markInUse"的类名**，
+     * 否则 retry 之后没人知道它被占用，后续还会被分配出去。
+     * 返回 null 表示"没有可用替代" ⇒ 放弃 retry（宁可让 `code=3` 透传，也不要制造 stub 冲突）。
+     */
+    var stubAllocator: ((String) -> String?)? = null
+
+    /**
      * v128: next Standard stub slot for the same process slot.
-     * "…P2\$Standard00" -> "…P2\$Standard01", wrapping 04 -> 00.
-     * Returns null for non-Standard stub classes, so SingleTop /
-     * SingleTask / SingleInstance rewrites (where a DELIVERED_TO_TOP
-     * answer is legitimate onNewIntent delivery) never retry.
+     *
+     * 2026-12-08 重写：**不再做"算术 +1"**。原实现只算 `(n+1) % 5`，有两个洞：
+     * ① 不看该 stub 是否已被别的窗口占用 ⇒ 两窗口共用同一 stub ⇒ 同 `taskAffinity` ⇒ 折叠；
+     * ② retry 成功后不 `markInUse` ⇒ `StubRegistry` 不知道它被占，后续还会分配。
+     * 现在改为委托 [stubAllocator]（由 `VirtualEngine` 注入，内部走
+     * `StubRegistry.candidatesFor(...)`，天然过滤占用并按 `STUB_ACTIVITIES_STANDARD` 取模）。
+     *
+     * 非 Standard 类（SingleTop/SingleTask/SingleInstance）始终返回 null —— 那些模式下
+     * `DELIVERED_TO_TOP` 是正常的 `onNewIntent` 投递，不该 retry。
      */
     fun alternateStandardStub(stubClassName: String): String? {
-        val m = Regex("^(.*\\\$Standard)(\\d{2})$")
-            .matchEntire(stubClassName) ?: return null
-        val n = m.groupValues[2].toIntOrNull() ?: return null
-        return m.groupValues[1] + "%02d".format((n + 1) % 5)
+        if (!Regex("^.*\\\$Standard\\d{2}$").matches(stubClassName)) return null
+        return stubAllocator?.invoke(stubClassName)
     }
 
     /**
