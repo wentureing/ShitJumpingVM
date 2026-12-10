@@ -363,6 +363,25 @@ class ActivityManagerProxy(
                 }
                 newArgs[intentIndex] = safeIntent.intent
                 val result = method.invoke(original, *newArgs)
+                // 跨 guest 启动成功后：标记 stub 占用 + 触发孤儿收养（onGuestStarted 由 VirtualEngine 注入）。
+                // **这是主路径**：ActivityBinderWrap 只在 raw-binder 场景兜底，绝大多数 startActivity
+                // 走的是这条动态代理路径 —— 2026-12-10 实测 onGuestStarted 从未被调用，就是因为它只挂在
+                // 兜底路径上（debug-trace.log 里有 start REWRITTEN，但没有 hook guest-start-result）。
+                // 放在 fold-retry 之前：先用原 stub 记一次；retry 走的是另一个 stub，会在下面单独记。
+                val startedStub = safeIntent.intent.component?.className
+                if ((result is Int) && (result == 0 || result == 3)) {
+                    val cb = onGuestStarted
+                    Timber.tag(TAG).i(
+                        "hook guest-start-result result=%d cb=%b stub=%s",
+                        result,
+                        cb != null,
+                        startedStub ?: "-"
+                    )
+                    if (cb != null && startedStub != null) {
+                        runCatching { cb.invoke(startedStub) }
+                            .onFailure { Timber.tag(TAG).w(it, "onGuestStarted threw") }
+                    }
+                }
                 // v128-fold-retry: AMS answered DELIVERED_TO_TOP (3)
                 // for a rewritten Standard-stub start. launch154
                 // proved the folded intent is then delivered nowhere
@@ -395,7 +414,23 @@ class ActivityManagerProxy(
                                 "(AMS folded the first start)",
                             stubClass, alternate
                         )
-                        return method.invoke(original, *retryArgs)
+                        val retryResult = method.invoke(original, *retryArgs)
+                        // retry 用的是**另一个** stub ⇒ 那个 stub 也要记占用，否则
+                        // candidatesFor 下次还会把它当空闲借出去。
+                        if ((retryResult is Int) && (retryResult == 0 || retryResult == 3)) {
+                            val cb2 = onGuestStarted
+                            Timber.tag(TAG).i(
+                                "hook guest-start-result result=%d cb=%b stub=%s retry=true",
+                                retryResult,
+                                cb2 != null,
+                                alternate
+                            )
+                            if (cb2 != null) {
+                                runCatching { cb2.invoke(alternate) }
+                                    .onFailure { Timber.tag(TAG).w(it, "onGuestStarted threw") }
+                            }
+                        }
+                        return retryResult
                     }
                 }
                 return result
