@@ -429,20 +429,34 @@ class VirtualEngine @Inject constructor(
             // 必须在 installAllProxies() **之后**注入：ActivityManagerProxy.activeInstance
             // 是在它的 init 块里设置的，早于这一步时 activeInstance 还是 null，注入会静默失败
             // （2026-12-10 实测：放在 Step 3 导致 adoptOrphans 从未被触发）。
-            ActivityManagerProxy.activeInstance?.stubAllocator = { current ->
+            //
+            // 插桩（2026-12-10）：注入是"必须成功"的契约，失败要能在 checks.log 里一眼看到，
+            // 不能只靠行为反推（上一次就是查了三轮才定位）。
+            val amProxy = ActivityManagerProxy.activeInstance
+            DiagnosticsHolder.stage(
+                "hook",
+                "bind-begin proxy=${amProxy != null}",
+            )
+            amProxy?.stubAllocator = { current ->
                 SlotReconciler.parseSlotFromStubClass(current)?.let { slot ->
                     stubRegistry.candidatesFor(slot, "standard")
                         .firstOrNull { it != current }
                         ?.also { stubRegistry.markInUse(it) }
                 }
             }
+            DiagnosticsHolder.stage(
+                "hook",
+                "bind stubAllocator=${amProxy?.stubAllocator != null}",
+            )
             // 跨 guest 启动成功后（REWRITTEN + result==0/3）做两件事：
             // ① markInUse(stub)：这条路径不经过 launchApp，inUseStubs 原本不会记它 ⇒
             //    candidatesFor 会把"正在被用户看的 stub"当成空闲，是 stub 冲突的根。
             // ② 防抖后异步 adoptOrphans()：跨 guest 启动不经过 launchApp，孤儿不会在那条路上被收养；
             //    异步是因为 Binder 热路径不能读 /proc 与 AMS task 列表。
-            ActivityManagerProxy.activeInstance?.onGuestStarted = { stub ->
+            amProxy?.onGuestStarted = { stub ->
+                DiagnosticsHolder.stage("hook", "guest-started stub=$stub")
                 runCatching { stubRegistry.markInUse(stub) }
+                    .onFailure { DiagnosticsHolder.error("hook", "markInUse failed: $stub", it) }
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (now - lastOrphanAdoptMs >= ORPHAN_ADOPT_MIN_INTERVAL_MS) {
                     lastOrphanAdoptMs = now
@@ -455,6 +469,10 @@ class VirtualEngine @Inject constructor(
                     }
                 }
             }
+            DiagnosticsHolder.stage(
+                "hook",
+                "bind onGuestStarted=${amProxy?.onGuestStarted != null}",
+            )
 
             // Step 5.6: Connect GMS service router to ActivityManagerProxy + PackageManagerProxy
             // This enables guest app bindService() calls to GMS packages to be
@@ -1282,6 +1300,15 @@ class VirtualEngine @Inject constructor(
     @Synchronized
     fun adoptOrphans(): Int {
         val appTasks = runCatching { SlotStatusProbe.appTasks(context) }.getOrDefault(emptyList())
+        // 插桩：进入时有多少 ORPHAN、每个的 getInstanceForSlot 结果是什么。
+        // 跨 guest 启动不写 processManager，所以 getInstanceForSlot 常为 null ⇒ 只能打 orphan-remains。
+        val orphanSlots = slotStatus(force = true).filter { it.state == SlotState.ORPHAN }
+        if (orphanSlots.isNotEmpty()) {
+            val detail = orphanSlots.joinToString(",") { st ->
+                "slot=${st.slot}:pm=${processManager.getInstanceForSlot(st.slot) ?: "-"}"
+            }
+            DiagnosticsHolder.stage("hook", "adopt-scan orphans=[$detail]")
+        }
         var adopted = 0
         for (st in slotStatus(force = true)) {
             if (st.state != SlotState.ORPHAN) continue

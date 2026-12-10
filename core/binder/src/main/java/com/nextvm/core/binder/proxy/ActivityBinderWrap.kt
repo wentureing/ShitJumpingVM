@@ -9,6 +9,7 @@ import android.os.Parcel
 import android.os.UserHandle
 import com.nextvm.core.common.diagnostics.DiagFiles
 import com.nextvm.core.common.diagnostics.DiagOutput
+import com.nextvm.core.common.diagnostics.DiagnosticsHolder
 import com.nextvm.core.model.VirtualConstants
 import com.nextvm.core.model.VirtualIntentExtras
 import timber.log.Timber
@@ -547,10 +548,20 @@ class ActivityBinderWrap private constructor(
             // ① StubRegistry.inUseStubs 不会记本次 stub ② ORPHAN 不会被收养。
             // proxy.onGuestStarted(stub) 由 VirtualEngine 注入：内部 markInUse(stub) 后防抖异步收养。
             // 只在**启动成功**时调用，避免"选了 stub 但启动失败"造成永久泄漏（竞态问题见 §17.10）。
+            //
+            // 插桩（2026-12-10）：这里曾经"代码看着对但行为不生效"，所以把三个可能为空的东西
+            // 全部打出来 —— proxy / 回调 / stubClass —— 一次就能判断是注入没挂还是条件不满足。
             if (result == 0 || result == 3) {
                 val stubClass = rewritten.component?.className
-                if (stubClass != null) {
-                    runCatching { proxy?.onGuestStarted?.invoke(stubClass) }
+                val cb = proxy?.onGuestStarted
+                DiagnosticsHolder.stage(
+                    "hook",
+                    "guest-start-result result=$result proxy=${proxy != null} " +
+                        "cb=${cb != null} stub=${stubClass ?: "-"}",
+                )
+                if (stubClass != null && cb != null) {
+                    runCatching { cb.invoke(stubClass) }
+                        .onFailure { DiagnosticsHolder.error("hook", "onGuestStarted threw", it) }
                 }
             }
             return ok
