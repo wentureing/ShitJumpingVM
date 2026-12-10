@@ -415,7 +415,16 @@ class ActivityManagerProxy(
     var stubAllocator: ((String) -> String?)? = null
 
     /**
-     * v128: next Standard stub slot for the same process slot.
+     * 一次**跨 guest 启动成功**后的回调（`ActivityBinderWrap` 的 REWRITTEN 路径调用）。
+     *
+     * 由 `VirtualEngine` 注入、**必须异步**（Binder 热路径不能做 `slotStatus(force=true)`）。
+     * 用途：跨 guest 启动不经过 `launchApp`，所以 `ORPHAN`（无租约的 guest 进程）不会在那条路上被收养；
+     * 这个回调把收养时机提到"刚发生跨 guest 启动之后"，不必等用户下一次 `LAUNCH`。
+     */
+    var onGuestStarted: (() -> Unit)? = null
+
+    /**
+     * 为"fold-retry"挑一个**可用**的替代 Standard stub（见 [stubAllocator]）。
      *
      * 2026-12-08 重写：**不再做"算术 +1"**。原实现只算 `(n+1) % 5`，有两个洞：
      * ① 不看该 stub 是否已被别的窗口占用 ⇒ 两窗口共用同一 stub ⇒ 同 `taskAffinity` ⇒ 折叠；
@@ -425,6 +434,10 @@ class ActivityManagerProxy(
      *
      * 非 Standard 类（SingleTop/SingleTask/SingleInstance）始终返回 null —— 那些模式下
      * `DELIVERED_TO_TOP` 是正常的 `onNewIntent` 投递，不该 retry。
+     *
+     * ⚠️ **2026-12-10 实测：本函数当前不可达**（见 `记录-20261203` §17.8）：
+     * 容器里跨 guest 启动每次都新建 task，`code=3` 不出现 ⇒ retry 分支从不执行。
+     * 代码保留（不删），等 `code=3` 真有触发场景时再验。
      */
     fun alternateStandardStub(stubClassName: String): String? {
         if (!Regex("^.*\\\$Standard\\d{2}$").matches(stubClassName)) return null

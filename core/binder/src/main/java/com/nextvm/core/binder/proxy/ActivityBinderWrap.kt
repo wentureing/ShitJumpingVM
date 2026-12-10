@@ -543,6 +543,13 @@ class ActivityBinderWrap private constructor(
                     }
                 }
             }
+            // 跨 guest 启动不经过 launchApp，所以 ORPHAN（无租约的 guest 进程）不会在
+            // 那条路上被收养。这里把收养时机提前到"刚发生跨 guest 启动之后"。
+            // proxy.onGuestStarted 由 VirtualEngine 注入，内部异步执行（Binder 热路径不能做
+            // slotStatus(force=true)），并有防抖。仅 REWRITTEN 路径调用。
+            if (result == 0 || result == 3) {
+                runCatching { proxy?.onGuestStarted?.invoke() }
+            }
             return ok
         } finally {
             out.recycle()

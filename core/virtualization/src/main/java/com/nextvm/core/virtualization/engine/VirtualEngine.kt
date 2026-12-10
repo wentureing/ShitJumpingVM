@@ -92,6 +92,10 @@ import com.nextvm.core.common.diagnostics.FileSink
  * 9. installActivityThreadHook()    → Hook mH for class swapping
  * 10. loadInstalledApps()           → Restore from disk
  */
+
+/** 两次"跨 guest 启动后收养 ORPHAN"之间的最小间隔（Binder 热路径防抖）。 */
+private const val ORPHAN_ADOPT_MIN_INTERVAL_MS = 2_000L
+
 @Singleton
 class VirtualEngine @Inject constructor(
     private val context: Context,
@@ -128,6 +132,13 @@ class VirtualEngine @Inject constructor(
     // Installed virtual apps
     private val _installedApps = MutableStateFlow<List<VirtualApp>>(emptyList())
     val installedApps: StateFlow<List<VirtualApp>> = _installedApps.asStateFlow()
+
+    /**
+     * 跨 guest 启动后收养 ORPHAN 的防抖时间戳（elapsedRealtime）。
+     * 连续跳转（A→B→C）只触发一次收养，避免 Binder 热路径被反复拖慢。
+     */
+    @Volatile
+    private var lastOrphanAdoptMs = 0L
 
     // Sub-systems
     private lateinit var stubRegistry: StubRegistry
@@ -404,6 +415,21 @@ class VirtualEngine @Inject constructor(
                     stubRegistry.candidatesFor(slot, "standard")
                         .firstOrNull { it != current }
                         ?.also { stubRegistry.markInUse(it) }
+                }
+            }
+            // 跨 guest 启动（不经过 launchApp）之后紧接着收养 ORPHAN。
+            // 必须**异步**（Binder 热路径不能读 /proc 与 AMS task 列表）+ **防抖**（连续跳转只跑一次）。
+            ActivityManagerProxy.activeInstance?.onGuestStarted = {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastOrphanAdoptMs >= ORPHAN_ADOPT_MIN_INTERVAL_MS) {
+                    lastOrphanAdoptMs = now
+                    runCatching {
+                        Thread({
+                            runCatching { adoptOrphans() }.onFailure {
+                                Timber.tag(TAG).w(it, "adoptOrphans (post-guest-start) failed")
+                            }
+                        }, "adopt-orphans").start()
+                    }
                 }
             }
             sandboxManager = SandboxManager(context, virtualRoot)
