@@ -1,0 +1,86 @@
+package com.nextvm.core.virtualization.process
+
+/**
+ * 实例/进程运行时的唯一入口：两索引 + 原子领取 stub。
+ *
+ * 镜像文档：`docs/代码镜像/core/virtualization/process/InstanceRuntimeRegistry.md`
+ */
+class InstanceRuntimeRegistry(private val maxSlots: Int) {
+
+    private val byInstance = LinkedHashMap<String, InstanceRuntime>()
+    private val processes = LinkedHashMap<Int, ProcessRuntime>()
+
+    /** 登记实例；同实例幂等（不重复占 slot、不覆盖既有 stubs）。 */
+    @Synchronized
+    fun attach(instanceId: String, packageName: String, slot: Int): InstanceRuntime {
+        byInstance[instanceId]?.let { return it }
+        val runtime = InstanceRuntime(instanceId, packageName, slot)
+        byInstance[instanceId] = runtime
+        processOfOrCreate(slot).instances.add(instanceId)
+        return runtime
+    }
+
+    /** 注销实例；进程记录保留（[ProcessRuntime.isEmpty] 供调用方决定是否释放槽位）。 */
+    @Synchronized
+    fun detach(instanceId: String): InstanceRuntime? {
+        val runtime = byInstance.remove(instanceId) ?: return null
+        processes[runtime.slot]?.instances?.remove(instanceId)
+        return runtime
+    }
+
+    @Synchronized
+    fun byInstance(instanceId: String): InstanceRuntime? = byInstance[instanceId]
+
+    @Synchronized
+    fun processOf(slot: Int): ProcessRuntime? = processes[slot]
+
+    /**
+     * 原子领取：从 [candidates] 里取第一个未被任何实例占用的 stub 并登记。
+     *
+     * 选与标记在同一把锁内 —— 这是 `candidatesFor` + `markInUse` 两步竞态的收敛点（`§17.10` D-6）。
+     *
+     * @return 领到的 stub 类名；`null` = 池子空或实例未登记
+     */
+    @Synchronized
+    fun claimStub(instanceId: String, candidates: List<String>): String? {
+        val runtime = byInstance[instanceId] ?: return null
+        val used = HashSet<String>()
+        for (rt in byInstance.values) used.addAll(rt.stubs)
+        val picked = candidates.firstOrNull { it !in used } ?: return null
+        runtime.stubs.add(picked)
+        return picked
+    }
+
+    @Synchronized
+    fun releaseStub(instanceId: String, stubClassName: String) {
+        byInstance[instanceId]?.stubs?.remove(stubClassName)
+    }
+
+    /** 该实例占用的全部 stub（按领取顺序）。 */
+    @Synchronized
+    fun stubsOfInstance(instanceId: String): List<String> =
+        byInstance[instanceId]?.stubs?.toList() ?: emptyList()
+
+    /** 全部实例，按 slot 升序（展示顺序稳定）。 */
+    @Synchronized
+    fun snapshot(): List<InstanceRuntime> = byInstance.values.sortedBy { it.slot }
+
+    /** 当前有实例占用的 slot（升序）。 */
+    @Synchronized
+    fun occupiedSlots(): List<Int> =
+        processes.values.filter { !it.isEmpty }.map { it.slot }.sorted()
+
+    /** 清空（容器侧状态全丢时用；不触发任何归还）。 */
+    @Synchronized
+    fun clear() {
+        byInstance.clear()
+        processes.clear()
+    }
+
+    private fun processOfOrCreate(slot: Int): ProcessRuntime =
+        processes.getOrPut(slot) { ProcessRuntime(slot, ":p$slot") }
+
+    init {
+        require(maxSlots > 0) { "maxSlots must be positive: $maxSlots" }
+    }
+}
