@@ -543,12 +543,15 @@ class ActivityBinderWrap private constructor(
                     }
                 }
             }
-            // 跨 guest 启动不经过 launchApp，所以 ORPHAN（无租约的 guest 进程）不会在
-            // 那条路上被收养。这里把收养时机提前到"刚发生跨 guest 启动之后"。
-            // proxy.onGuestStarted 由 VirtualEngine 注入，内部异步执行（Binder 热路径不能做
-            // slotStatus(force=true)），并有防抖。仅 REWRITTEN 路径调用。
+            // 跨 guest 启动不经过 launchApp，所以两件事不会自然发生：
+            // ① StubRegistry.inUseStubs 不会记本次 stub ② ORPHAN 不会被收养。
+            // proxy.onGuestStarted(stub) 由 VirtualEngine 注入：内部 markInUse(stub) 后防抖异步收养。
+            // 只在**启动成功**时调用，避免"选了 stub 但启动失败"造成永久泄漏（竞态问题见 §17.10）。
             if (result == 0 || result == 3) {
-                runCatching { proxy?.onGuestStarted?.invoke() }
+                val stubClass = rewritten.component?.className
+                if (stubClass != null) {
+                    runCatching { proxy?.onGuestStarted?.invoke(stubClass) }
+                }
             }
             return ok
         } finally {

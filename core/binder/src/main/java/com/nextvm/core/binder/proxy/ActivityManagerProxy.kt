@@ -415,13 +415,19 @@ class ActivityManagerProxy(
     var stubAllocator: ((String) -> String?)? = null
 
     /**
-     * 一次**跨 guest 启动成功**后的回调（`ActivityBinderWrap` 的 REWRITTEN 路径调用）。
+     * 一次**跨 guest 启动成功**后的回调（`ActivityBinderWrap` 的 REWRITTEN 路径，`result == 0 || 3` 时调用）。
      *
-     * 由 `VirtualEngine` 注入、**必须异步**（Binder 热路径不能做 `slotStatus(force=true)`）。
-     * 用途：跨 guest 启动不经过 `launchApp`，所以 `ORPHAN`（无租约的 guest 进程）不会在那条路上被收养；
-     * 这个回调把收养时机提到"刚发生跨 guest 启动之后"，不必等用户下一次 `LAUNCH`。
+     * 参数 = 本次实际启动的 stub 类名（`rewritten.component.className`）。
+     *
+     * 由 `VirtualEngine` 注入，注入体做两件事：
+     * ① `stubRegistry.markInUse(stub)` —— 跨 guest 启动不经过 `launchApp`，`inUseStubs` 原本不会记它；
+     * ② 防抖后异步 `adoptOrphans()` —— 跨 guest 启动不经过 `launchApp`，孤儿不会在那条路上被收养。
+     *
+     * **为什么在"成功后"而不是"选 stub 时"标记**：选时标记一旦启动失败就是永久泄漏；
+     * 成功后标记不会泄漏，代价是 `candidatesFor` 与 `markInUse` 之间存在窄竞态
+     * （见 `记录-20261203` §17.10，竞态防御留 M3）。
      */
-    var onGuestStarted: (() -> Unit)? = null
+    var onGuestStarted: ((String) -> Unit)? = null
 
     /**
      * 为"fold-retry"挑一个**可用**的替代 Standard stub（见 [stubAllocator]）。

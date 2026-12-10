@@ -408,30 +408,6 @@ class VirtualEngine @Inject constructor(
             if (!::stubRegistry.isInitialized) {
                 stubRegistry = StubRegistry()
             }
-            // fold-retry 的替代 stub 必须从**空闲池**里选（旧实现是算术 +1，会撞占用）。
-            // 注入点放在这里：stubRegistry 已就绪，且早于任何 startActivity。
-            ActivityManagerProxy.activeInstance?.stubAllocator = { current ->
-                SlotReconciler.parseSlotFromStubClass(current)?.let { slot ->
-                    stubRegistry.candidatesFor(slot, "standard")
-                        .firstOrNull { it != current }
-                        ?.also { stubRegistry.markInUse(it) }
-                }
-            }
-            // 跨 guest 启动（不经过 launchApp）之后紧接着收养 ORPHAN。
-            // 必须**异步**（Binder 热路径不能读 /proc 与 AMS task 列表）+ **防抖**（连续跳转只跑一次）。
-            ActivityManagerProxy.activeInstance?.onGuestStarted = {
-                val now = android.os.SystemClock.elapsedRealtime()
-                if (now - lastOrphanAdoptMs >= ORPHAN_ADOPT_MIN_INTERVAL_MS) {
-                    lastOrphanAdoptMs = now
-                    runCatching {
-                        Thread({
-                            runCatching { adoptOrphans() }.onFailure {
-                                Timber.tag(TAG).w(it, "adoptOrphans (post-guest-start) failed")
-                            }
-                        }, "adopt-orphans").start()
-                    }
-                }
-            }
             sandboxManager = SandboxManager(context, virtualRoot)
             processManager = VirtualProcessManager(VirtualConstants.MAX_PROCESS_SLOTS)
 
@@ -449,6 +425,36 @@ class VirtualEngine @Inject constructor(
             binderProxyManager = BinderProxyManager(context, serviceManager.packageManager)
             binderProxyManager.installAllProxies()
             Timber.tag(TAG).d("Binder proxies installed (IActivityManager + IPackageManager)")
+
+            // 必须在 installAllProxies() **之后**注入：ActivityManagerProxy.activeInstance
+            // 是在它的 init 块里设置的，早于这一步时 activeInstance 还是 null，注入会静默失败
+            // （2026-12-10 实测：放在 Step 3 导致 adoptOrphans 从未被触发）。
+            ActivityManagerProxy.activeInstance?.stubAllocator = { current ->
+                SlotReconciler.parseSlotFromStubClass(current)?.let { slot ->
+                    stubRegistry.candidatesFor(slot, "standard")
+                        .firstOrNull { it != current }
+                        ?.also { stubRegistry.markInUse(it) }
+                }
+            }
+            // 跨 guest 启动成功后（REWRITTEN + result==0/3）做两件事：
+            // ① markInUse(stub)：这条路径不经过 launchApp，inUseStubs 原本不会记它 ⇒
+            //    candidatesFor 会把"正在被用户看的 stub"当成空闲，是 stub 冲突的根。
+            // ② 防抖后异步 adoptOrphans()：跨 guest 启动不经过 launchApp，孤儿不会在那条路上被收养；
+            //    异步是因为 Binder 热路径不能读 /proc 与 AMS task 列表。
+            ActivityManagerProxy.activeInstance?.onGuestStarted = { stub ->
+                runCatching { stubRegistry.markInUse(stub) }
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastOrphanAdoptMs >= ORPHAN_ADOPT_MIN_INTERVAL_MS) {
+                    lastOrphanAdoptMs = now
+                    runCatching {
+                        Thread({
+                            runCatching { adoptOrphans() }.onFailure {
+                                Timber.tag(TAG).w(it, "adoptOrphans (post-guest-start) failed")
+                            }
+                        }, "adopt-orphans").start()
+                    }
+                }
+            }
 
             // Step 5.6: Connect GMS service router to ActivityManagerProxy + PackageManagerProxy
             // This enables guest app bindService() calls to GMS packages to be
@@ -1290,6 +1296,9 @@ class VirtualEngine @Inject constructor(
                 continue
             }
             slotLeases.acquire(st.slot, instanceId, stub)
+            // 孤儿的 stub 有 Activity 指向它（topComponent 就是证据）⇒ 它本来就"在用"。
+            // 不记的话 candidatesFor 会把它当空闲，后续借给新窗口 ⇒ 同 affinity ⇒ 折叠。
+            runCatching { stubRegistry.markInUse(stub) }
             runningApps[instanceId] = st.slot
             updateAppState(instanceId) { it.copy(isRunning = true) }
             adopted++
