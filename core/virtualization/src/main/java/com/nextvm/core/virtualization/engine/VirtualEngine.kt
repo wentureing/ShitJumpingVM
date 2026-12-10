@@ -426,59 +426,11 @@ class VirtualEngine @Inject constructor(
             binderProxyManager.installAllProxies()
             Timber.tag(TAG).d("Binder proxies installed (IActivityManager + IPackageManager)")
 
-            // 必须在 installAllProxies() **之后**注入：ActivityManagerProxy.activeInstance
-            // 是在它的 init 块里设置的，早于这一步时 activeInstance 还是 null，注入会静默失败
-            // （2026-12-10 实测：放在 Step 3 导致 adoptOrphans 从未被触发）。
-            //
-            // 插桩（2026-12-10）：注入是"必须成功"的契约，失败要能一眼看到，不能只靠行为反推。
-            //
-            // **双写**：DiagnosticsHolder.stage 只在**装了 sink 的进程**有效（容器主进程），
-            // 而 onGuestStarted 回调是在 **guest 进程**执行的 —— 2026-12-10 实测 guest 侧
-            // stage 全被丢弃（`cb=true` 但看不到 `guest-started`）。Timber 走 DebugTrace，
-            // 落 debug-trace.log，跨进程可见。所以两处都写。
-            val amProxy = ActivityManagerProxy.activeInstance
-            hookStage("bind-begin proxy=${amProxy != null}")
-            amProxy?.stubAllocator = { current ->
-                SlotReconciler.parseSlotFromStubClass(current)?.let { slot ->
-                    stubRegistry.candidatesFor(slot, "standard")
-                        .firstOrNull { it != current }
-                        ?.also { stubRegistry.markInUse(it) }
-                }
-            }
-            hookStage("bind stubAllocator=${amProxy?.stubAllocator != null}")
-            // 跨 guest 启动成功后（REWRITTEN + result==0/3）做两件事：
-            // ① markInUse(stub)：这条路径不经过 launchApp，inUseStubs 原本不会记它 ⇒
-            //    candidatesFor 会把"正在被用户看的 stub"当成空闲，是 stub 冲突的根。
-            // ② 防抖后异步 adoptOrphans()：跨 guest 启动不经过 launchApp，孤儿不会在那条路上被收养；
-            //    异步是因为 Binder 热路径不能读 /proc 与 AMS task 列表。
-            amProxy?.onGuestStarted = { stub ->
-                hookStage("guest-started stub=$stub")
-                runCatching { stubRegistry.markInUse(stub) }
-                    .onFailure { hookError("markInUse failed: $stub", it) }
-                val now = android.os.SystemClock.elapsedRealtime()
-                if (now - lastOrphanAdoptMs >= ORPHAN_ADOPT_MIN_INTERVAL_MS) {
-                    lastOrphanAdoptMs = now
-                    runCatching {
-                        Thread({
-                            runCatching { adoptOrphans() }.onFailure {
-                                Timber.tag(TAG).w(it, "adoptOrphans (post-guest-start) failed")
-                            }
-                        }, "adopt-orphans").start()
-                    }
-                }
-            }
-            hookStage("bind onGuestStarted=${amProxy?.onGuestStarted != null}")
-
-            // Step 5.6: Connect GMS service router to ActivityManagerProxy + PackageManagerProxy
-            // This enables guest app bindService() calls to GMS packages to be
-            // routed through the Hybrid GMS bridge for identity spoofing.
-            binderProxyManager.setGmsRouter(serviceManager.gmsManager)
-            Timber.tag(TAG).d("GMS service router connected to Binder proxy")
-
-            // Step 5.7: Connect GMS router to SystemServiceProxyManager for account isolation
-            // Each virtual instance will only see its own Google account (not all host accounts)
-            systemServiceProxyManager.setGmsRouter(serviceManager.gmsManager)
-            Timber.tag(TAG).d("GMS service router connected to SystemServiceProxy (account isolation)")
+            // Step 5.5 之后：把所有"挂到别的对象上"的钩子一次绑完。
+            // **必须在 installAllProxies() 之后** —— ActivityManagerProxy.activeInstance 是在
+            // 它的 init 块里设置的，更早绑定时 null 会让 ?.let 静默跳过（2026-12-10 实测：
+            // 放 Step 3 导致 adoptOrphans 从未被触发，查了三轮）。
+            bindEngineHooks()
 
             // Step 6: Install ContentResolver proxy
             timedStep("step6.contentResolver") { contentResolverProxy.install(context) }
@@ -1347,6 +1299,67 @@ class VirtualEngine @Inject constructor(
     private fun hookError(msg: String, cause: Throwable) {
         Timber.tag(TAG).w(cause, "hook %s", msg)
         runCatching { DiagnosticsHolder.error("hook", msg, cause) }
+    }
+
+    /**
+     * **唯一的钩子绑定入口**：把本引擎的回调/路由挂到其它对象上。
+     *
+     * 调用位置固定为 `initialize()` 的 **Step 5.5 之后**（`BinderProxyManager.installAllProxies()` 之后），
+     * 因为 `ActivityManagerProxy.activeInstance` 是在它的 `init {}` 里 set 的；更早绑定时
+     * `?.let` 会静默跳过 —— 2026-12-10 实测过一次，查了三轮才定位（`记录-20261203` §17.11）。
+     *
+     * **只收"能收的"**：以下 4 个注入受各自 Step 顺序约束，仍留在 `initialize()` 原位，**不要挪进来**：
+     * - `DiagnosticsHolder.install(...)` —— 必须最早（Step 1 附近，否则前面的 stage 全丢）
+     * - `ActivityBinderWrap.install(context)` —— 必须在 AMS binder 注入前
+     * - `contentResolverProxy.install(context)` —— Step 6，依赖 `serviceManager` 已就绪
+     * - `ActivityThreadHook.install()` —— Step 15，必须晚于全部 service/proxy
+     *
+     * 每次绑定都打 `bind-*` 打点（双写），注入失败能在 `checks.log` / `debug-trace.log` 一眼看到。
+     * 静态守卫见 `tools/lint/check-injection-points.mjs`。
+     */
+    private fun bindEngineHooks() {
+        // --- ActivityManagerProxy（两个回调）---
+        val amProxy = ActivityManagerProxy.activeInstance
+        hookStage("bind-begin proxy=${amProxy != null}")
+
+        // fold-retry 的替代 stub 必须从**空闲池**里选（旧实现是算术 +1，会撞占用）。
+        amProxy?.stubAllocator = { current ->
+            SlotReconciler.parseSlotFromStubClass(current)?.let { slot ->
+                stubRegistry.candidatesFor(slot, "standard")
+                    .firstOrNull { it != current }
+                    ?.also { stubRegistry.markInUse(it) }
+            }
+        }
+        hookStage("bind stubAllocator=${amProxy?.stubAllocator != null}")
+
+        // 跨 guest 启动成功后（REWRITTEN + result==0/3）做两件事：
+        // ① markInUse(stub)：这条路径不经过 launchApp，inUseStubs 原本不会记它 ⇒
+        //    candidatesFor 会把"正在被用户看的 stub"当成空闲，是 stub 冲突的根。
+        // ② 防抖后异步 adoptOrphans()：跨 guest 启动不经过 launchApp，孤儿不会在那条路上被收养；
+        //    异步是因为 Binder 热路径不能读 /proc 与 AMS task 列表。
+        amProxy?.onGuestStarted = { stub ->
+            hookStage("guest-started stub=$stub")
+            runCatching { stubRegistry.markInUse(stub) }
+                .onFailure { hookError("markInUse failed: $stub", it) }
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastOrphanAdoptMs >= ORPHAN_ADOPT_MIN_INTERVAL_MS) {
+                lastOrphanAdoptMs = now
+                runCatching {
+                    Thread({
+                        runCatching { adoptOrphans() }.onFailure {
+                            Timber.tag(TAG).w(it, "adoptOrphans (post-guest-start) failed")
+                        }
+                    }, "adopt-orphans").start()
+                }
+            }
+        }
+        hookStage("bind onGuestStarted=${amProxy?.onGuestStarted != null}")
+
+        // --- GMS router（原 Step 5.6 / 5.7）---
+        binderProxyManager.setGmsRouter(serviceManager.gmsManager)
+        Timber.tag(TAG).d("GMS service router connected to Binder proxy")
+        systemServiceProxyManager.setGmsRouter(serviceManager.gmsManager)
+        Timber.tag(TAG).d("GMS service router connected to SystemServiceProxy (account isolation)")
     }
 
     /**
