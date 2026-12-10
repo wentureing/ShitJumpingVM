@@ -430,13 +430,14 @@ class VirtualEngine @Inject constructor(
             // 是在它的 init 块里设置的，早于这一步时 activeInstance 还是 null，注入会静默失败
             // （2026-12-10 实测：放在 Step 3 导致 adoptOrphans 从未被触发）。
             //
-            // 插桩（2026-12-10）：注入是"必须成功"的契约，失败要能在 checks.log 里一眼看到，
-            // 不能只靠行为反推（上一次就是查了三轮才定位）。
+            // 插桩（2026-12-10）：注入是"必须成功"的契约，失败要能一眼看到，不能只靠行为反推。
+            //
+            // **双写**：DiagnosticsHolder.stage 只在**装了 sink 的进程**有效（容器主进程），
+            // 而 onGuestStarted 回调是在 **guest 进程**执行的 —— 2026-12-10 实测 guest 侧
+            // stage 全被丢弃（`cb=true` 但看不到 `guest-started`）。Timber 走 DebugTrace，
+            // 落 debug-trace.log，跨进程可见。所以两处都写。
             val amProxy = ActivityManagerProxy.activeInstance
-            DiagnosticsHolder.stage(
-                "hook",
-                "bind-begin proxy=${amProxy != null}",
-            )
+            hookStage("bind-begin proxy=${amProxy != null}")
             amProxy?.stubAllocator = { current ->
                 SlotReconciler.parseSlotFromStubClass(current)?.let { slot ->
                     stubRegistry.candidatesFor(slot, "standard")
@@ -444,19 +445,16 @@ class VirtualEngine @Inject constructor(
                         ?.also { stubRegistry.markInUse(it) }
                 }
             }
-            DiagnosticsHolder.stage(
-                "hook",
-                "bind stubAllocator=${amProxy?.stubAllocator != null}",
-            )
+            hookStage("bind stubAllocator=${amProxy?.stubAllocator != null}")
             // 跨 guest 启动成功后（REWRITTEN + result==0/3）做两件事：
             // ① markInUse(stub)：这条路径不经过 launchApp，inUseStubs 原本不会记它 ⇒
             //    candidatesFor 会把"正在被用户看的 stub"当成空闲，是 stub 冲突的根。
             // ② 防抖后异步 adoptOrphans()：跨 guest 启动不经过 launchApp，孤儿不会在那条路上被收养；
             //    异步是因为 Binder 热路径不能读 /proc 与 AMS task 列表。
             amProxy?.onGuestStarted = { stub ->
-                DiagnosticsHolder.stage("hook", "guest-started stub=$stub")
+                hookStage("guest-started stub=$stub")
                 runCatching { stubRegistry.markInUse(stub) }
-                    .onFailure { DiagnosticsHolder.error("hook", "markInUse failed: $stub", it) }
+                    .onFailure { hookError("markInUse failed: $stub", it) }
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (now - lastOrphanAdoptMs >= ORPHAN_ADOPT_MIN_INTERVAL_MS) {
                     lastOrphanAdoptMs = now
@@ -469,10 +467,7 @@ class VirtualEngine @Inject constructor(
                     }
                 }
             }
-            DiagnosticsHolder.stage(
-                "hook",
-                "bind onGuestStarted=${amProxy?.onGuestStarted != null}",
-            )
+            hookStage("bind onGuestStarted=${amProxy?.onGuestStarted != null}")
 
             // Step 5.6: Connect GMS service router to ActivityManagerProxy + PackageManagerProxy
             // This enables guest app bindService() calls to GMS packages to be
@@ -1307,7 +1302,7 @@ class VirtualEngine @Inject constructor(
             val detail = orphanSlots.joinToString(",") { st ->
                 "slot=${st.slot}:pm=${processManager.getInstanceForSlot(st.slot) ?: "-"}"
             }
-            DiagnosticsHolder.stage("hook", "adopt-scan orphans=[$detail]")
+            hookStage("adopt-scan orphans=[$detail]")
         }
         var adopted = 0
         for (st in slotStatus(force = true)) {
@@ -1315,8 +1310,7 @@ class VirtualEngine @Inject constructor(
             val stub = appTasks.firstOrNull { it.slot == st.slot }?.topComponent
             val instanceId = processManager.getInstanceForSlot(st.slot)
             if (stub == null || instanceId == null) {
-                DiagnosticsHolder.stage(
-                    "slot",
+                hookStage(
                     "orphan-remains slot=${st.slot} pid=${st.pid} " +
                         "taskStub=${stub ?: "-"} pmInstance=${instanceId ?: "-"}",
                 )
@@ -1329,12 +1323,30 @@ class VirtualEngine @Inject constructor(
             runningApps[instanceId] = st.slot
             updateAppState(instanceId) { it.copy(isRunning = true) }
             adopted++
-            DiagnosticsHolder.stage(
-                "slot",
+            hookStage(
                 "adopted orphan slot=${st.slot} instance=$instanceId stub=$stub pid=${st.pid}",
             )
         }
-        return adopted
+        return adopted    }
+
+    /**
+     * 钩子/生命周期打点：**双写**。
+     *
+     * `DiagnosticsHolder.stage` 只写"装了 sink 的进程"（容器主进程）的 `checks.log`；
+     * 而 `onGuestStarted` 回调、`adoptOrphans` 都可能跑在 **guest 进程**（`:pN`），那里没有 sink
+     * ⇒ 2026-12-10 实测 `cb=true` 却看不到 `guest-started`。
+     * `Timber` 走 DebugTrace 落 `debug-trace.log`（绝对路径），跨进程可见。
+     *
+     * **两个都写，才保证不管在哪个进程都能看到。**
+     */
+    private fun hookStage(msg: String) {
+        Timber.tag(TAG).i("hook %s", msg)
+        runCatching { DiagnosticsHolder.stage("hook", msg) }
+    }
+
+    private fun hookError(msg: String, cause: Throwable) {
+        Timber.tag(TAG).w(cause, "hook %s", msg)
+        runCatching { DiagnosticsHolder.error("hook", msg, cause) }
     }
 
     /**
