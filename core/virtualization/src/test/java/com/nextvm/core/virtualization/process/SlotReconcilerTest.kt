@@ -153,16 +153,20 @@ class SlotReconcilerTest {
     // ---------------- S8 任务归属不符 ----------------
 
     @Test
-    fun `S8 任务归属与租约不符 判 CONFLICT`() {
+    fun `S8 任务归属与租约不符 判 RUNNING 并标注 shared（三维归属）`() {
+        // 2026-12-08 行为变更（用户定「三维归属」）：跨 guest 跳转时 AOSP 走
+        // mSourceRecord.getTask()，目标 Activity 会落进源 guest 的 task，
+        // 于是 task 的 baseIntent 与租约本就不同 —— 这是正常现象，不再是 CONFLICT。
+        // CONFLICT 保留给「同一 slot 多租约」（S5 覆盖）
         val plan = SlotReconciler.reconcile(
             leases = listOf(lease(1, "inst-a")),
             procs = listOf(proc(1, 11)),
             tasks = listOf(task(31, 1, "inst-OTHER")),
         )
         val st = plan.statuses.single()
-        assertEquals(SlotState.CONFLICT, st.state)
-        assertTrue(st.note.contains("inst-OTHER"))
-        assertTrue("CONFLICT 归还不得擅自动手", plan.releaseLeases.isEmpty())
+        assertEquals(SlotState.RUNNING, st.state)
+        assertTrue("note 要写明 task 建者是别人", st.note.contains("inst-OTHER"))
+        assertTrue("还不得擅自动手", plan.releaseLeases.isEmpty())
     }
 
     // ---------------- S9-S10 边界与幂等 ----------------

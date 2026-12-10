@@ -113,7 +113,6 @@ object SlotReconciler {
             }
 
             val taskOwner = task?.instanceId
-            val taskMismatch = taskOwner != null && taskOwner != current.instanceId
 
             when {
                 proc == null -> {
@@ -131,22 +130,13 @@ object SlotReconciler {
                     notRunning += current.instanceId
                 }
 
-                taskMismatch -> {
-                    statuses += SlotStatus(
-                        slot = slot,
-                        state = SlotState.CONFLICT,
-                        instanceId = current.instanceId,
-                        packageName = pkgOf[current.instanceId],
-                        pid = proc.pid,
-                        taskId = task?.taskId ?: 0,
-                        topComponent = task?.topComponent,
-                        note = "conflict: task belongs to " + taskOwner,
-                        taskCount = taskCountBySlot[slot] ?: 0,
-                        tasks = taskRefsBySlot[slot] ?: emptyList(),
-                    )
-                }
-
                 else -> {
+                    // **跨 guest 跳转不再判 CONFLICT**（2026-12-08 用户定「三维归属」）：
+                    // AOSP 语义下，从 A 的 Activity 发起、目标是另一个 guest 时
+                    // (`mSourceRecord.getTask()`)，目标 Activity 会落进 A 的 task —— 这是正常现象。
+                    // 于是 task 的 baseIntent 是 A、栈顶(进程)是 B，两个维度本就不同。
+                    // CONFLICT 只保留给「同一 slot 多租约」这种真异常（见上面的 preempted 分支）。
+                    val shared = taskOwner != null && taskOwner != current.instanceId
                     statuses += SlotStatus(
                         slot = slot,
                         state = SlotState.RUNNING,
@@ -155,7 +145,11 @@ object SlotReconciler {
                         pid = proc.pid,
                         taskId = task?.taskId ?: current.taskId,
                         topComponent = task?.topComponent,
-                        note = if (task == null) "no-task" else "",
+                        note = when {
+                            task == null -> "no-task"
+                            shared -> "shared: task built by $taskOwner, top is ${current.instanceId}"
+                            else -> ""
+                        },
                         taskCount = taskCountBySlot[slot] ?: 0,
                         tasks = taskRefsBySlot[slot] ?: emptyList(),
                     )

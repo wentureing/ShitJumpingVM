@@ -42,6 +42,7 @@ import com.nextvm.core.virtualization.process.RecordSnapshot
 import com.nextvm.core.virtualization.process.SessionDecision
 import com.nextvm.core.virtualization.process.SlotLeaseRegistry
 import com.nextvm.core.virtualization.process.SlotReconciler
+import com.nextvm.core.virtualization.process.SlotState
 import com.nextvm.core.virtualization.process.SlotStatus
 import com.nextvm.core.virtualization.process.SlotStatusProbe
 import com.nextvm.core.virtualization.ui.VirtualWindowManager
@@ -1225,12 +1226,55 @@ class VirtualEngine @Inject constructor(
     }
 
     /**
+     * 收养"活孤儿"：无租约、有进程、且有 task（跨 guest 启动的产物）。
+     *
+     * 跨 guest 走的是 `ActivityBinderWrap.rewriteGuestStartIntent`，**不经过 [launchApp]**，
+     * 所以目标 guest 的 `:pN` 进程起来了却没有租约（`ORPHAN`）—— 容器"不认识"它，
+     * 于是它永远占着 slot，直到容器重启。这里把租约补上。
+     *
+     * **只补租约这一维**（三维归属：进程/租约/task 各记各的），不改 task 归属。
+     * 无 task 的孤儿（进程空转 + 容器不认识）不在这里处理，留给 `closeSlot` 的手动兜底。
+     *
+     * @return 收养的数量
+     */
+    @Synchronized
+    fun adoptOrphans(): Int {
+        val appTasks = runCatching { SlotStatusProbe.appTasks(context) }.getOrDefault(emptyList())
+        var adopted = 0
+        for (st in slotStatus(force = true)) {
+            if (st.state != SlotState.ORPHAN) continue
+            val stub = appTasks.firstOrNull { it.slot == st.slot }?.topComponent
+            val instanceId = processManager.getInstanceForSlot(st.slot)
+            if (stub == null || instanceId == null) {
+                DiagnosticsHolder.stage(
+                    "slot",
+                    "orphan-remains slot=${st.slot} pid=${st.pid} " +
+                        "taskStub=${stub ?: "-"} pmInstance=${instanceId ?: "-"}",
+                )
+                continue
+            }
+            slotLeases.acquire(st.slot, instanceId, stub)
+            runningApps[instanceId] = st.slot
+            updateAppState(instanceId) { it.copy(isRunning = true) }
+            adopted++
+            DiagnosticsHolder.stage(
+                "slot",
+                "adopted orphan slot=${st.slot} instance=$instanceId stub=$stub pid=${st.pid}",
+            )
+        }
+        return adopted
+    }
+
+    /**
      * 自动回收 STALE（有租约、进程已不在）：释放租约/stub/记录，**不杀进程、不动 task**。
      *
      * @return 回收的会话数。
      */
     @Synchronized
     fun reconcileSlots(): Int {
+        // 先收养"活孤儿"（无租约但有进程 + 有 task），再回收 STALE。
+        // 顺序很重要：收养后 ORPHAN → RUNNING，避免被后面的判定当成可回收对象。
+        val adopted = runCatching { adoptOrphans() }.getOrElse { 0 }
         val plan = runCatching {
             val records = runningApps.keys.mapNotNull { id ->
                 findApp(id)?.let { RecordSnapshot(id, it.packageName) }
@@ -1276,7 +1320,8 @@ class VirtualEngine @Inject constructor(
         }
         DiagnosticsHolder.stage(
             "slot",
-            "reclaimed stale leases=${plan.releaseLeases.size} slots=${plan.releaseStubsForSlots}",
+            "reclaimed stale leases=${plan.releaseLeases.size} slots=${plan.releaseStubsForSlots} " +
+                "adopted=$adopted",
         )
         return plan.releaseLeases.size
     }
