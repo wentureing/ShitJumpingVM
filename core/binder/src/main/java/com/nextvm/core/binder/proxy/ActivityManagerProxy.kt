@@ -331,114 +331,124 @@ class ActivityManagerProxy(
             newArgs[1] = hostPackage
         }
 
-        // Check if target is a virtual app
-        val resolvedTargetPkg = resolveVirtualTargetPackage(intent)
-        if (resolvedTargetPkg != null && virtualApps.containsKey(resolvedTargetPkg)) {
-            val app = virtualApps[resolvedTargetPkg]!!
-            val targetClass = intent.component?.className ?: app.mainActivity
+        // ---- 跨 guest 启动：改写 → 转发 → fold-retry（拆成三段，见 rewriteTarget / forwardStart / foldRetry） ----
+        val rewritten = rewriteTarget(intent) ?: return method.invoke(original, *newArgs)
+        newArgs[intentIndex] = rewritten.intent
+        return forwardAndMaybeRetry(method, newArgs, intentIndex, rewritten)
+    }
 
-            if (targetClass != null) {
-                Timber.tag(TAG).d("Intercepting startActivity: $resolvedTargetPkg/$targetClass")
+    /**
+     * 一段：**判定要不要改写 + 构造 stub Intent**。
+     *
+     * 返回 null 表示"不是跨 guest 启动"（目标是普通应用 / 没有 mainActivity），调用方原样转发。
+     * 返回非 null 时，[RewrittenStart.intent] 是**已 sanitize** 的 stub Intent，可直接写回 args。
+     *
+     * 不负责：转发、`onGuestStarted`、fold-retry（见 [forwardAndMaybeRetry]）。
+     */
+    private fun rewriteTarget(intent: Intent): RewrittenStart? {
+        val resolvedTargetPkg = resolveVirtualTargetPackage(intent) ?: return null
+        val app = virtualApps[resolvedTargetPkg] ?: return null
+        val targetClass = intent.component?.className ?: app.mainActivity ?: return null
 
-                // Create new Intent pointing to stub
-                val newIntent = Intent(intent).apply {
-                    setClassName(hostPackage, getStubForApp(app))
-                    putExtra(VirtualIntentExtras.TARGET_PACKAGE, resolvedTargetPkg)
-                    putExtra(VirtualIntentExtras.TARGET_ACTIVITY, targetClass)
-                    putExtra(VirtualIntentExtras.INSTANCE_ID, app.instanceId)
-                    putExtra(VirtualIntentExtras.APK_PATH, app.apkPath)
-                    putExtra(VirtualIntentExtras.PROCESS_SLOT, app.processSlot)
-                    // v77: same singleTop fold hazard as the binderwrap
-                    // path — see clearSingleTopSemantics().
-                    clearSingleTopSemantics()
-                }
+        Timber.tag(TAG).d("Intercepting startActivity: $resolvedTargetPkg/$targetClass")
 
-                val safeIntent = IntentParcelSanitizer.sanitize(newIntent)
-                if (safeIntent.dropped != 0) {
-                    Timber.tag(TAG).w(
-                        "startActivity sanitized %d invalid extra(s) for %s",
-                        safeIntent.dropped,
-                        resolvedTargetPkg
-                    )
-                }
-                newArgs[intentIndex] = safeIntent.intent
-                val result = method.invoke(original, *newArgs)
-                // 跨 guest 启动成功后：标记 stub 占用 + 触发孤儿收养（onGuestStarted 由 VirtualEngine 注入）。
-                // **这是主路径**：ActivityBinderWrap 只在 raw-binder 场景兜底，绝大多数 startActivity
-                // 走的是这条动态代理路径 —— 2026-12-10 实测 onGuestStarted 从未被调用，就是因为它只挂在
-                // 兜底路径上（debug-trace.log 里有 start REWRITTEN，但没有 hook guest-start-result）。
-                // 放在 fold-retry 之前：先用原 stub 记一次；retry 走的是另一个 stub，会在下面单独记。
-                val startedStub = safeIntent.intent.component?.className
-                if ((result is Int) && (result == 0 || result == 3)) {
-                    val cb = onGuestStarted
-                    Timber.tag(TAG).i(
-                        "hook guest-start-result result=%d cb=%b stub=%s",
-                        result,
-                        cb != null,
-                        startedStub ?: "-"
-                    )
-                    if (cb != null && startedStub != null) {
-                        runCatching { cb.invoke(startedStub) }
-                            .onFailure { Timber.tag(TAG).w(it, "onGuestStarted threw") }
-                    }
-                }
-                // v128-fold-retry: AMS answered DELIVERED_TO_TOP (3)
-                // for a rewritten Standard-stub start. launch154
-                // proved the folded intent is then delivered nowhere
-                // (no NewIntentItem ever reaches the guest process),
-                // so retrying is not a duplicate: re-send the same
-                // rewrite against a different Standard slot. A
-                // different component cannot fold onto the same top
-                // record, so the retry must create a fresh record
-                // and take the normal new-activity path. Exactly one
-                // retry; code=0 flows are untouched.
-                if (result is Int && result == 3) {
-                    val stubClass =
-                        safeIntent.intent.component?.className
-                    val alternate = stubClass?.let {
-                        alternateStandardStub(it)
-                    }
-                    if (alternate != null) {
-                        val retryIntent =
-                            Intent(safeIntent.intent).apply {
-                                setClassName(
-                                    safeIntent.intent.component
-                                        ?.packageName ?: hostPackage,
-                                    alternate
-                                )
-                            }
-                        val retryArgs = newArgs.clone() as Array<Any?>
-                        retryArgs[intentIndex] = retryIntent
-                        Timber.tag(TAG).i(
-                            "v128-fold-retry: %s -> %s " +
-                                "(AMS folded the first start)",
-                            stubClass, alternate
-                        )
-                        val retryResult = method.invoke(original, *retryArgs)
-                        // retry 用的是**另一个** stub ⇒ 那个 stub 也要记占用，否则
-                        // candidatesFor 下次还会把它当空闲借出去。
-                        if ((retryResult is Int) && (retryResult == 0 || retryResult == 3)) {
-                            val cb2 = onGuestStarted
-                            Timber.tag(TAG).i(
-                                "hook guest-start-result result=%d cb=%b stub=%s retry=true",
-                                retryResult,
-                                cb2 != null,
-                                alternate
-                            )
-                            if (cb2 != null) {
-                                runCatching { cb2.invoke(alternate) }
-                                    .onFailure { Timber.tag(TAG).w(it, "onGuestStarted threw") }
-                            }
-                        }
-                        return retryResult
-                    }
-                }
-                return result
-            }
+        // Create new Intent pointing to stub
+        val newIntent = Intent(intent).apply {
+            setClassName(hostPackage, getStubForApp(app))
+            putExtra(VirtualIntentExtras.TARGET_PACKAGE, resolvedTargetPkg)
+            putExtra(VirtualIntentExtras.TARGET_ACTIVITY, targetClass)
+            putExtra(VirtualIntentExtras.INSTANCE_ID, app.instanceId)
+            putExtra(VirtualIntentExtras.APK_PATH, app.apkPath)
+            putExtra(VirtualIntentExtras.PROCESS_SLOT, app.processSlot)
+            // v77: same singleTop fold hazard as the binderwrap
+            // path — see clearSingleTopSemantics().
+            clearSingleTopSemantics()
         }
 
-        return method.invoke(original, *newArgs)
+        val safeIntent = IntentParcelSanitizer.sanitize(newIntent)
+        if (safeIntent.dropped != 0) {
+            Timber.tag(TAG).w(
+                "startActivity sanitized %d invalid extra(s) for %s",
+                safeIntent.dropped,
+                resolvedTargetPkg
+            )
+        }
+        return RewrittenStart(
+            intent = safeIntent.intent,
+            stubClass = safeIntent.intent.component?.className,
+            targetPkg = resolvedTargetPkg,
+        )
     }
+
+    /**
+     * 二段 + 三段：**转发一次；若 AMS 回 `code=3` 则换 stub 再投一次**。
+     *
+     * 两次投递成功后都要调 [onGuestStarted]（原 stub / retry 用的新 stub 各一次），
+     * 否则 `StubRegistry.inUseStubs` 与真实占用脱节（见 `记录-20261203` §17.10 / §17.11）。
+     */
+    private fun forwardAndMaybeRetry(
+        method: Method,
+        newArgs: Array<Any?>,
+        intentIndex: Int,
+        rewritten: RewrittenStart,
+    ): Any? {
+        val result = method.invoke(original, *newArgs)
+        notifyGuestStarted(result, rewritten.stubClass, retry = false)
+        if (result !is Int || result != 3) return result
+
+        // v128-fold-retry: AMS answered DELIVERED_TO_TOP (3) for a rewritten Standard-stub start.
+        // launch154 proved the folded intent is delivered nowhere (no NewIntentItem ever reaches
+        // the guest process), so retrying is not a duplicate: re-send the same rewrite against a
+        // different Standard slot. A different component cannot fold onto the same top record, so
+        // the retry must create a fresh record and take the normal new-activity path.
+        // Exactly one retry; code=0 flows are untouched.
+        val alternate = rewritten.stubClass?.let { alternateStandardStub(it) } ?: return result
+        val retryIntent = Intent(rewritten.intent).apply {
+            setClassName(rewritten.intent.component?.packageName ?: hostPackage, alternate)
+        }
+        val retryArgs = newArgs.clone() as Array<Any?>
+        retryArgs[intentIndex] = retryIntent
+        Timber.tag(TAG).i(
+            "v128-fold-retry: %s -> %s (AMS folded the first start)",
+            rewritten.stubClass,
+            alternate
+        )
+        val retryResult = method.invoke(original, *retryArgs)
+        notifyGuestStarted(retryResult, alternate, retry = true)
+        return retryResult
+    }
+
+    /**
+     * 投递成功（`code=0` 或 `3`）后通知 `onGuestStarted(stub)`。
+     *
+     * 放在一个函数里，是为了让"两条投递路径都要调"变成**结构上无法遗漏**
+     * （`§17.11`：曾经只挂在 `ActivityBinderWrap` 兜底路径上，三轮没查出来）。
+     */
+    private fun notifyGuestStarted(result: Any?, stubClass: String?, retry: Boolean) {
+        if (result !is Int || (result != 0 && result != 3)) return
+        val cb = onGuestStarted
+        Timber.tag(TAG).i(
+            "hook guest-start-result result=%d cb=%b stub=%s%s",
+            result,
+            cb != null,
+            stubClass ?: "-",
+            if (retry) " retry=true" else "",
+        )
+        if (cb != null && stubClass != null) {
+            runCatching { cb.invoke(stubClass) }
+                .onFailure { Timber.tag(TAG).w(it, "onGuestStarted threw") }
+        }
+    }
+
+    /** 一次跨 guest 改写的结果（纯数据，便于单测与阅读）。 */
+    private data class RewrittenStart(
+        /** 已 sanitize、可直接写回 args 的 stub Intent。 */
+        val intent: Intent,
+        /** 本次启动的 stub 类名（`onGuestStarted` 的参数）。 */
+        val stubClass: String?,
+        /** 目标 guest 包名（日志与排障用）。 */
+        val targetPkg: String,
+    )
 
     /**
      * 为"fold-retry"挑一个**可用**的替代 Standard stub。
