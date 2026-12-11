@@ -20,6 +20,8 @@ hiddenapibypass = "6.1"
 # Robolectric 4.14 是官方兼容表里唯一同时满足 compileSdk 35 / AGP 8.7.x / Gradle 8.9 的版本
 robolectric = "4.14"
 junit = "4.13.2"
+# Konsist：包级架构断言（process 不得依赖 engine 等），纯 JVM 测试，2026-12-11 接入
+konsist = "0.17.3"
 
 [libraries]
 compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "compose-bom" }
@@ -48,6 +50,7 @@ hiddenapibypass = { group = "org.lsposed.hiddenapibypass", name = "hiddenapibypa
 
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
+konsist = { group = "com.lemonappdev", name = "konsist", version.ref = "konsist" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

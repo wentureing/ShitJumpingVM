@@ -52,6 +52,8 @@ dependencies {
     // 纯 JVM 单测（不引 Robolectric）：先铆住启动链里的两个纯状态机
     // StubRegistry / VirtualProcessManager，见 docs/计划/计划-黄金测试与覆盖率提升.md
     testImplementation(libs.junit)
+    // 包级架构断言（规则 24）：process 不得依赖 engine、diag 不得依赖 engine
+    testImplementation(libs.konsist)
 }
 
 // 打印每个测试的耗时（CI 定位"哪个类慢"用；本地同样输出，无副作用）。
