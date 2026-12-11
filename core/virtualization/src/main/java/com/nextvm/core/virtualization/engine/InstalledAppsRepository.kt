@@ -25,8 +25,8 @@ class InstalledAppsRepository {
     fun findAppByPackage(packageName: String): VirtualApp? =
         _apps.value.firstOrNull { it.packageName == packageName }
 
-    fun findAppByClassLoader(classLoader: ClassLoader): VirtualApp? =
-        _apps.value.firstOrNull { it.classLoader === classLoader }
+    // 注：`findAppByClassLoader` 依赖门面的 `classLoaders` 映射（ClassLoader → instanceId），
+    // 不是 `VirtualApp` 的字段，因此留在 VirtualEngine，不搬进本仓库。
 
     /** 就地替换某实例（找不到就忽略）。返回是否命中。 */
     fun update(instanceId: String, transform: (VirtualApp) -> VirtualApp): Boolean {
