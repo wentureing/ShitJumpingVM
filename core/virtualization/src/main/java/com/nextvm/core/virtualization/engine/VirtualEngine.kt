@@ -46,7 +46,6 @@ import com.nextvm.core.virtualization.process.SessionDecision
 import com.nextvm.core.virtualization.process.SlotLease
 import com.nextvm.core.virtualization.process.SlotLeaseRegistry
 import com.nextvm.core.virtualization.process.SlotReconciler
-import com.nextvm.core.virtualization.process.SlotState
 import com.nextvm.core.virtualization.process.SlotStatus
 import com.nextvm.core.virtualization.process.SlotStatusProbe
 import com.nextvm.core.virtualization.window.VirtualWindowManager
@@ -125,8 +124,7 @@ class VirtualEngine @Inject constructor(
         private const val TAG = "VirtualEngine"
 
         /** slotStatus() 缓存窗口：连续点击/多页同时刷新时避免重复 binder 探测。 */
-        private const val SLOT_STATUS_TTL_MS = 250L
-    }
+        }
 
     // Engine state
     private val _status = MutableStateFlow(EngineStatus.NOT_INITIALIZED)
@@ -172,9 +170,22 @@ class VirtualEngine @Inject constructor(
     // 会话租约：instanceId -> slot/stub（Step 0a 只登记不使用；Step 2 起接管复用）
     private val slotLeases = SlotLeaseRegistry()
 
-    // slotStatus() 的短 TTL 缓存（见 SLOT_STATUS_TTL_MS）
-    private var lastSlotStatus: List<SlotStatus> = emptyList()
-    private var lastSlotStatusAtMs = 0L
+    /** P2-3 块 2：状态查询/收养/回收都委托给它（依赖靠回调注入，避免与门面成环）。 */
+    private val slotStateService: SlotStateService by lazy {
+        SlotStateService(
+            context = context,
+            facade = slotStateFacade,
+            slotLeases = slotLeases,
+            processManagerProvider = { if (::processManager.isInitialized) processManager else null },
+            stubRegistryProvider = { if (::stubRegistry.isInitialized) stubRegistry else null },
+            runningApps = runningApps,
+            findApp = { id -> findApp(id) },
+            updateAppState = { id, f -> updateAppState(id, f) },
+            closeWindowsOfSlot = { slot -> closeWindowsOfSlot(slot) },
+            onStage = { msg -> hookStage(msg) },
+        )
+    }
+
 
     // Thread-safety lock for initialization
     private val initLock = Any()
@@ -1206,39 +1217,7 @@ class VirtualEngine @Inject constructor(
      * [force]=false 时 250ms 内复用上次结果（连续点击不重复 binder 探测，避免 UI 卡顿）。
      */
     @Synchronized
-    fun slotStatus(force: Boolean = false): List<SlotStatus> {
-        val now = System.currentTimeMillis()
-        if (!force && now - lastSlotStatusAtMs < SLOT_STATUS_TTL_MS) return lastSlotStatus
-        val records = slotStateFacade.records(runningApps.keys) { id -> findApp(id)?.packageName }
-        val result = runCatching {
-            val (procs, tasks) = SlotStatusProbe.snapshot(context)
-            // M3-3 读切换：租约视图 = registry 优先 + 旧租约兜底；
-            // registry=N 是 registry 里的实例数，legacyOnly=M 是"只存在于旧租约"的数量
-            // （M>0 ⇒ registry 覆盖不全；反向"registry 有、租约无"就是残影，应被 §3.2 的 detach 消除）
-            val leases = slotStateFacade.leases(slotLeases.all())
-            val legacyOnly = slotStateFacade.legacyOnlyCount(slotLeases.all())
-            DiagnosticsHolder.stage(
-                "slot",
-                "slot-source registry=${slotStateFacade.registrySize()} legacyOnly=$legacyOnly " +
-                    "total=${leases.size}",
-            )
-            SlotReconciler.reconcile(
-                leases = leases,
-                procs = procs,
-                tasks = tasks,
-                records = records,
-            ).statuses
-        }.getOrElse { t ->
-            // 判定只读文件（logcat 会被 ROM 吞）：checks.log 的 `E slot ...` 是主进程可见证据
-            val msg = "slotStatus failed: " + t.javaClass.simpleName + ": " + t.message
-            DiagnosticsHolder.error("slot", msg, t)
-            DebugTrace.fail("slot", msg)
-            emptyList()
-        }
-        lastSlotStatus = result
-        lastSlotStatusAtMs = now
-        return result
-    }
+    fun slotStatus(force: Boolean = false): List<SlotStatus> = slotStateService.slotStatus(force)
 
     /** 把该 task 带到前台；失败返回 false（调用方回退到"重新 startActivity"）。 */
     private fun bringTaskToFront(taskId: Int): Boolean {
@@ -1273,62 +1252,7 @@ class VirtualEngine @Inject constructor(
      * @return 收养的数量
      */
     @Synchronized
-    fun adoptOrphans(): Int {
-        val appTasks = runCatching { SlotStatusProbe.appTasks(context) }.getOrDefault(emptyList())
-        // 插桩：进入时有多少 ORPHAN、每个的 getInstanceForSlot 结果是什么。
-        // 跨 guest 启动不写 processManager，所以 getInstanceForSlot 常为 null ⇒ 只能打 orphan-remains。
-        val orphanSlots = slotStatus(force = true).filter { it.state == SlotState.ORPHAN }
-        if (orphanSlots.isNotEmpty()) {
-            val detail = orphanSlots.joinToString(",") { st ->
-                val task = appTasks.firstOrNull { it.slot == st.slot }
-                "slot=${st.slot}:pm=${processManager.getInstanceForSlot(st.slot) ?: "-"}" +
-                    ":intent=${task?.instanceId ?: "-"}"
-            }
-            hookStage("adopt-scan orphans=[$detail]")
-        }
-        var adopted = 0
-        for (st in slotStatus(force = true)) {
-            if (st.state != SlotState.ORPHAN) continue
-            val taskSnapshot = appTasks.firstOrNull { it.slot == st.slot }
-            val stub = taskSnapshot?.topComponent
-            // M3-3b：instanceId 回退链 —— processManager 没有记录时，用 task 的 baseIntent
-            // （TaskSnapshot.instanceId 来自 VirtualIntentExtras.INSTANCE_ID）补上，
-            // 否则 pm=- 的孤儿永远只能 orphan-remains、留给 closeSlot 手动兜底。
-            val pmInstanceId = processManager.getInstanceForSlot(st.slot)
-            val intentInstanceId = taskSnapshot?.instanceId
-            val instanceId = pmInstanceId ?: intentInstanceId
-            val via = when {
-                pmInstanceId != null -> "pm"
-                intentInstanceId != null -> "intent"
-                else -> "-"
-            }
-            if (stub == null || instanceId == null) {
-                hookStage(
-                    "orphan-remains slot=${st.slot} pid=${st.pid} " +
-                        "taskStub=${stub ?: "-"} pmInstance=${pmInstanceId ?: "-"} " +
-                        "intentInstance=${intentInstanceId ?: "-"}",
-                )
-                continue
-            }
-            slotLeases.acquire(st.slot, instanceId, stub)
-            // 孤儿的 stub 有 Activity 指向它（topComponent 就是证据）⇒ 它本来就"在用"。
-            // 不记的话 candidatesFor 会把它当空闲，后续借给新窗口 ⇒ 同 affinity ⇒ 折叠。
-            runCatching { stubRegistry.markInUse(stub) }
-            runningApps[instanceId] = st.slot
-            updateAppState(instanceId) { it.copy(isRunning = true) }
-            slotStateFacade.attachState(
-                instanceId,
-                findApp(instanceId)?.packageName ?: instanceId.substringBefore('_'),
-                st.slot,
-                stub,
-                "adopt",
-            )
-            adopted++
-            hookStage(
-                "adopted orphan slot=${st.slot} instance=$instanceId stub=$stub pid=${st.pid} via=$via",
-            )
-        }
-        return adopted    }
+    fun adoptOrphans(): Int = slotStateService.adoptOrphans()
 
     /**
      * 钩子/生命周期打点：**双写**。
@@ -1420,60 +1344,7 @@ class VirtualEngine @Inject constructor(
      * @return 回收的会话数。
      */
     @Synchronized
-    fun reconcileSlots(): Int {
-        // 先收养"活孤儿"（无租约但有进程 + 有 task），再回收 STALE。
-        // 顺序很重要：收养后 ORPHAN → RUNNING，避免被后面的判定当成可回收对象。
-        val adopted = runCatching { adoptOrphans() }.getOrElse { 0 }
-        val plan = runCatching {
-            val records = slotStateFacade.records(runningApps.keys) { id -> findApp(id)?.packageName }
-            val (procs, tasks) = SlotStatusProbe.snapshot(context)
-            SlotReconciler.reconcile(
-                leases = slotStateFacade.leases(slotLeases.all()),
-                procs = procs,
-                tasks = tasks,
-                records = records,
-            )
-        }.getOrElse { t ->
-            DiagnosticsHolder.error("slot", "reconcileSlots failed: " + t.javaClass.simpleName, t)
-            return 0
-        }
-        if (plan.releaseLeases.isEmpty() && plan.releaseStubsForSlots.isEmpty()) return 0
-        // **三阶段顺序，三个依赖互相冲突，只能这样排：**
-        //  阶段1 清 task：`closeWindowsOfSlot` → `slotStatus` → `SlotReconciler` 要靠**租约**才判得出 STALE
-        //        （无租约 + 无进程 = 不加入 statuses），所以必须最先做。
-        //        stub 归还也要在清 task 之后：stub 一旦归还，下次 LAUNCH 可能分配到同一个 stub
-        //        Activity，而它的 TaskRecord 还在栈顶 ⇒ START_DELIVERED_TO_TOP(3) ⇒ 静默失败。
-        //  阶段2 释放租约/内存态：必须在阶段3之前，否则 `runningApps.values.none { it == slot }`
-        //        永远不成立（STALE 实例此时还映射着该 slot）⇒ stub 从不归还。
-        //  阶段3 归还 stub + 释放槽位：此时守卫才成立。
-        val closedBySlot = plan.releaseStubsForSlots.associateWith { slot ->
-            runCatching { closeWindowsOfSlot(slot) }.getOrDefault(0)
-        }
-        for (lease in plan.releaseLeases) {
-            slotLeases.release(lease.instanceId)
-            runningApps.remove(lease.instanceId)
-            // M3-3 修正：回收 STALE 时必须同步 detach registry，否则残留为"幽灵实例"
-            slotStateFacade.detachState(lease.instanceId, "reclaim")
-            updateAppState(lease.instanceId) { it.copy(isRunning = false) }
-        }
-        for (slot in plan.releaseStubsForSlots) {
-            val closed = closedBySlot[slot] ?: 0
-            DiagnosticsHolder.stage("slot", "reconcile cleanup-slot slot=$slot closedTasks=$closed")
-            if (!::stubRegistry.isInitialized || runningApps.values.any { it == slot }) continue
-            stubRegistry.releaseAllStubsForSlot(slot)
-            processManager.releaseSlot(slot)
-            DiagnosticsHolder.stage(
-                "slot",
-                "reconcile reclaimed slot=$slot stubs+slot freed closedTasks=$closed",
-            )
-        }
-        DiagnosticsHolder.stage(
-            "slot",
-            "reclaimed stale leases=${plan.releaseLeases.size} slots=${plan.releaseStubsForSlots} " +
-                "adopted=$adopted",
-        )
-        return plan.releaseLeases.size
-    }
+    fun reconcileSlots(): Int = slotStateService.reconcileSlots()
 
     /** L1 关一个窗口（= 一个 AMS task）：只清它，不杀进程；归还它独占的 stub。 */
     fun closeWindow(taskId: Int): Boolean {
