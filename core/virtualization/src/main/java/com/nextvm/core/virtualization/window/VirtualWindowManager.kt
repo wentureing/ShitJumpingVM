@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.ui
+package com.nextvm.core.virtualization.window
 
 import android.app.Activity
 import android.app.PictureInPictureParams

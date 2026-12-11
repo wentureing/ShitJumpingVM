@@ -32,7 +32,7 @@ import com.nextvm.core.virtualization.lifecycle.VirtualApplicationManager
 import com.nextvm.core.virtualization.lifecycle.VirtualConfigurationManager
 import com.nextvm.core.virtualization.lifecycle.VirtualResourceManager
 import com.nextvm.core.virtualization.process.VirtualMultiProcessManager
-import com.nextvm.core.virtualization.ui.VirtualWindowManager
+import com.nextvm.core.virtualization.window.VirtualWindowManager
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
