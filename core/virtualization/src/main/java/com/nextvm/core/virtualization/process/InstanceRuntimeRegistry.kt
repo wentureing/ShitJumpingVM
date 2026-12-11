@@ -10,11 +10,16 @@ class InstanceRuntimeRegistry(private val maxSlots: Int) {
     private val byInstance = LinkedHashMap<String, InstanceRuntime>()
     private val processes = LinkedHashMap<Int, ProcessRuntime>()
 
-    /** 登记实例；同实例幂等（不重复占 slot、不覆盖既有 stubs）。 */
+    /** 登记实例；同实例幂等（不重复占 slot、不覆盖既有 stubs / attachedAtMs）。 */
     @Synchronized
-    fun attach(instanceId: String, packageName: String, slot: Int): InstanceRuntime {
+    fun attach(
+        instanceId: String,
+        packageName: String,
+        slot: Int,
+        nowMs: Long = System.currentTimeMillis(),
+    ): InstanceRuntime {
         byInstance[instanceId]?.let { return it }
-        val runtime = InstanceRuntime(instanceId, packageName, slot)
+        val runtime = InstanceRuntime(instanceId, packageName, slot, attachedAtMs = nowMs)
         byInstance[instanceId] = runtime
         processOfOrCreate(slot).instances.add(instanceId)
         return runtime

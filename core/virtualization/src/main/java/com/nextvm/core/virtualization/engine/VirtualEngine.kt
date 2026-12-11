@@ -42,6 +42,7 @@ import com.nextvm.core.virtualization.process.LaunchOutcome
 import com.nextvm.core.virtualization.process.LaunchPlanner
 import com.nextvm.core.virtualization.process.RecordSnapshot
 import com.nextvm.core.virtualization.process.SessionDecision
+import com.nextvm.core.virtualization.process.SlotLease
 import com.nextvm.core.virtualization.process.SlotLeaseRegistry
 import com.nextvm.core.virtualization.process.SlotReconciler
 import com.nextvm.core.virtualization.process.SlotState
@@ -1202,13 +1203,18 @@ class VirtualEngine @Inject constructor(
     fun slotStatus(force: Boolean = false): List<SlotStatus> {
         val now = System.currentTimeMillis()
         if (!force && now - lastSlotStatusAtMs < SLOT_STATUS_TTL_MS) return lastSlotStatus
-        val records = runningApps.keys.mapNotNull { id ->
-            findApp(id)?.let { RecordSnapshot(id, it.packageName) }
-        }
+        val records = slotRecords()
         val result = runCatching {
             val (procs, tasks) = SlotStatusProbe.snapshot(context)
+            // M3-3 读切换：租约视图 = registry 优先 + 旧租约兜底
+            val leases = currentLeases()
+            DiagnosticsHolder.stage(
+                "slot",
+                "slot-source registry=${instanceRegistry.snapshot().size} " +
+                    "total=${leases.size}",
+            )
             SlotReconciler.reconcile(
-                leases = slotLeases.all(),
+                leases = leases,
                 procs = procs,
                 tasks = tasks,
                 records = records,
@@ -1265,19 +1271,33 @@ class VirtualEngine @Inject constructor(
         val orphanSlots = slotStatus(force = true).filter { it.state == SlotState.ORPHAN }
         if (orphanSlots.isNotEmpty()) {
             val detail = orphanSlots.joinToString(",") { st ->
-                "slot=${st.slot}:pm=${processManager.getInstanceForSlot(st.slot) ?: "-"}"
+                val task = appTasks.firstOrNull { it.slot == st.slot }
+                "slot=${st.slot}:pm=${processManager.getInstanceForSlot(st.slot) ?: "-"}" +
+                    ":intent=${task?.instanceId ?: "-"}"
             }
             hookStage("adopt-scan orphans=[$detail]")
         }
         var adopted = 0
         for (st in slotStatus(force = true)) {
             if (st.state != SlotState.ORPHAN) continue
-            val stub = appTasks.firstOrNull { it.slot == st.slot }?.topComponent
-            val instanceId = processManager.getInstanceForSlot(st.slot)
+            val taskSnapshot = appTasks.firstOrNull { it.slot == st.slot }
+            val stub = taskSnapshot?.topComponent
+            // M3-3b：instanceId 回退链 —— processManager 没有记录时，用 task 的 baseIntent
+            // （TaskSnapshot.instanceId 来自 VirtualIntentExtras.INSTANCE_ID）补上，
+            // 否则 pm=- 的孤儿永远只能 orphan-remains、留给 closeSlot 手动兜底。
+            val pmInstanceId = processManager.getInstanceForSlot(st.slot)
+            val intentInstanceId = taskSnapshot?.instanceId
+            val instanceId = pmInstanceId ?: intentInstanceId
+            val via = when {
+                pmInstanceId != null -> "pm"
+                intentInstanceId != null -> "intent"
+                else -> "-"
+            }
             if (stub == null || instanceId == null) {
                 hookStage(
                     "orphan-remains slot=${st.slot} pid=${st.pid} " +
-                        "taskStub=${stub ?: "-"} pmInstance=${instanceId ?: "-"}",
+                        "taskStub=${stub ?: "-"} pmInstance=${pmInstanceId ?: "-"} " +
+                        "intentInstance=${intentInstanceId ?: "-"}",
                 )
                 continue
             }
@@ -1296,7 +1316,7 @@ class VirtualEngine @Inject constructor(
             )
             adopted++
             hookStage(
-                "adopted orphan slot=${st.slot} instance=$instanceId stub=$stub pid=${st.pid}",
+                "adopted orphan slot=${st.slot} instance=$instanceId stub=$stub pid=${st.pid} via=$via",
             )
         }
         return adopted    }
@@ -1344,6 +1364,38 @@ class VirtualEngine @Inject constructor(
     private fun shadowDetach(instanceId: String, source: String) {
         val was = instanceRegistry.detach(instanceId)
         hookStage("shadow-detach src=$source instance=$instanceId was=${was?.slot ?: "-"}")
+    }
+
+    // ---- M3-3 读切换：状态查询以 registry 为主，registry 为空时回退旧租约 ----
+
+    /**
+     * 租约视图（M3-3 读切换）：**registry 优先 + 旧租约兜底合并**。
+     *
+     * 不能直接替换：registry 只覆盖"本次启动/收养过的实例"，而容器重启后
+     * `loadInstalledApps` 不会 attach ⇒ 磁盘上仍有租约的实例（正是 STALE 要清理的那批）
+     * 只存在于 `slotLeases`。直接替换会让它们从判定里消失 ⇒ STALE 永不回收。
+     */
+    private fun currentLeases(): List<SlotLease> {
+        val fromRegistry = instanceRegistry.snapshot().map { rt ->
+            SlotLease(
+                slot = rt.slot,
+                instanceId = rt.instanceId,
+                stubClassName = rt.stubs.firstOrNull() ?: "",
+                acquiredAtMs = rt.attachedAtMs,
+                taskId = rt.taskId,
+            )
+        }
+        val covered = fromRegistry.mapTo(HashSet()) { it.instanceId }
+        val legacy = slotLeases.all().filter { it.instanceId !in covered }
+        return fromRegistry + legacy
+    }
+
+    /** 实例记录：registry 与 `runningApps` 的并集（registry 认识但 runningApps 漏掉的也要能查到包名）。 */
+    private fun slotRecords(): List<RecordSnapshot> {
+        val ids = LinkedHashSet<String>()
+        ids += instanceRegistry.snapshot().map { it.instanceId }
+        ids += runningApps.keys
+        return ids.mapNotNull { id -> findApp(id)?.let { RecordSnapshot(id, it.packageName) } }
     }
 
     /**
@@ -1418,12 +1470,10 @@ class VirtualEngine @Inject constructor(
         // 顺序很重要：收养后 ORPHAN → RUNNING，避免被后面的判定当成可回收对象。
         val adopted = runCatching { adoptOrphans() }.getOrElse { 0 }
         val plan = runCatching {
-            val records = runningApps.keys.mapNotNull { id ->
-                findApp(id)?.let { RecordSnapshot(id, it.packageName) }
-            }
+            val records = slotRecords()
             val (procs, tasks) = SlotStatusProbe.snapshot(context)
             SlotReconciler.reconcile(
-                leases = slotLeases.all(),
+                leases = currentLeases(),
                 procs = procs,
                 tasks = tasks,
                 records = records,
