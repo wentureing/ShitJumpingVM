@@ -112,4 +112,16 @@ class SlotStateFacade(
         attachState(instanceId, packageName, slot, stub, "allocate")
         return slot
     }
+
+    /** 记下实例当前窗口的 taskId（取代 `slotLeases.noteTaskId`）。 */
+    fun noteTaskId(instanceId: String, taskId: Int) = registry.noteTaskId(instanceId, taskId)
+
+    /** 该实例占用的 stub 列表（取代 `slotLeases.stubsOfInstance`）。 */
+    fun stubsOf(instanceId: String): List<String> = registry.stubsOfInstance(instanceId)
+
+    /** 按 stub 类名反查并释放（取代 `slotLeases.releaseStub`）；返回占用它的实例。 */
+    fun releaseStubByClass(stubClassName: String): SlotLease? =
+        registry.releaseStubByClass(stubClassName)?.let { rt ->
+            SlotLease(rt.slot, rt.instanceId, stubClassName, rt.attachedAtMs, rt.taskId)
+        }
 }

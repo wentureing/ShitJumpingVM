@@ -66,6 +66,24 @@ class InstanceRuntimeRegistry(val maxSlots: Int) {
     fun stubsOfInstance(instanceId: String): List<String> =
         byInstance[instanceId]?.stubs?.toList() ?: emptyList()
 
+    /** 记下该实例当前窗口的 taskId（P4-2：取代 `SlotLeaseRegistry.noteTaskId`）。 */
+    @Synchronized
+    fun noteTaskId(instanceId: String, taskId: Int) {
+        byInstance[instanceId]?.taskId = taskId
+    }
+
+    /**
+     * 按 stub 类名反查占用它的实例并释放（P4-2：取代 `SlotLeaseRegistry.releaseStub`）。
+     *
+     * @return 被释放的实例记录；null = 没有实例占用该 stub
+     */
+    @Synchronized
+    fun releaseStubByClass(stubClassName: String): InstanceRuntime? {
+        val runtime = byInstance.values.firstOrNull { stubClassName in it.stubs } ?: return null
+        runtime.stubs.remove(stubClassName)
+        return runtime
+    }
+
     /** 全部实例，按 slot 升序（展示顺序稳定）。 */
     @Synchronized
     fun snapshot(): List<InstanceRuntime> = byInstance.values.sortedBy { it.slot }

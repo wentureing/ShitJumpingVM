@@ -2,7 +2,7 @@ package com.nextvm.core.virtualization.engine
 
 import android.content.Context
 import com.nextvm.core.common.diagnostics.DiagnosticsHolder
-import com.nextvm.core.virtualization.process.SlotLeaseRegistry
+import com.nextvm.core.virtualization.process.SlotStateFacade
 import com.nextvm.core.virtualization.process.SlotStatus
 import com.nextvm.core.virtualization.process.SlotStatusProbe
 
@@ -14,7 +14,7 @@ import com.nextvm.core.virtualization.process.SlotStatusProbe
  */
 class WindowCloser(
     private val context: Context,
-    private val slotLeases: SlotLeaseRegistry,
+    private val slotStateFacade: SlotStateFacade,
     private val stubRegistryProvider: () -> StubRegistry?,
     private val slotStatusOf: (Int) -> SlotStatus?,
 ) {
@@ -55,7 +55,7 @@ class WindowCloser(
             .any { it.topComponent == stubClass }
         if (stillUsed) return
         registry.releaseStub(stubClass)
-        val lease = slotLeases.releaseStub(stubClass)
+        val lease = slotStateFacade.releaseStubByClass(stubClass)
         DiagnosticsHolder.stage(
             "slot",
             "released stub=$stubClass leaseSlot=${lease?.slot ?: "-"} " +

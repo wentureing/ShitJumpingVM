@@ -4,7 +4,6 @@ import android.content.Context
 import com.nextvm.core.common.DebugTrace
 import com.nextvm.core.common.diagnostics.DiagnosticsHolder
 import com.nextvm.core.model.VirtualApp
-import com.nextvm.core.virtualization.process.SlotLeaseRegistry
 import com.nextvm.core.virtualization.process.SlotReconciler
 import com.nextvm.core.virtualization.process.SlotState
 import com.nextvm.core.virtualization.process.SlotStateFacade
@@ -19,7 +18,6 @@ import com.nextvm.core.virtualization.process.SlotStatusProbe
 class SlotStateService(
     private val context: Context,
     private val facade: SlotStateFacade,
-    private val slotLeases: SlotLeaseRegistry,
     private val processManagerProvider: () -> VirtualProcessManager?,
     private val stubRegistryProvider: () -> StubRegistry?,
     private val findApp: (String) -> VirtualApp?,
@@ -39,8 +37,8 @@ class SlotStateService(
         val records = facade.records(emptyList()) { id -> findApp(id)?.packageName }
         val result = runCatching {
             val (procs, tasks) = SlotStatusProbe.snapshot(context)
-            val leases = facade.leases(slotLeases.all())
-            val legacyOnly = facade.legacyOnlyCount(slotLeases.all())
+            val leases = facade.leases(emptyList())
+            val legacyOnly = facade.legacyOnlyCount(emptyList())
             DiagnosticsHolder.stage(
                 "slot",
                 "slot-source registry=${facade.registrySize()} legacyOnly=$legacyOnly total=${leases.size}",
@@ -98,7 +96,6 @@ class SlotStateService(
                 )
                 continue
             }
-            slotLeases.acquire(st.slot, instanceId, stub)
             runCatching { stubRegistryProvider()?.markInUse(stub) }
             updateAppState(instanceId) { it.copy(isRunning = true) }
             facade.attachState(
@@ -122,7 +119,7 @@ class SlotStateService(
             val records = facade.records(emptyList()) { id -> findApp(id)?.packageName }
             val (procs, tasks) = SlotStatusProbe.snapshot(context)
             SlotReconciler.reconcile(
-                leases = facade.leases(slotLeases.all()),
+                leases = facade.leases(emptyList()),
                 procs = procs,
                 tasks = tasks,
                 records = records,
@@ -136,7 +133,6 @@ class SlotStateService(
             runCatching { closeWindowsOfSlot(slot) }.getOrDefault(0)
         }
         for (lease in plan.releaseLeases) {
-            slotLeases.release(lease.instanceId)
             facade.detachState(lease.instanceId, "reclaim")
             updateAppState(lease.instanceId) { it.copy(isRunning = false) }
         }

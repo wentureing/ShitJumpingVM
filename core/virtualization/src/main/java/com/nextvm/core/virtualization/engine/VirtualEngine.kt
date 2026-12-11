@@ -44,7 +44,6 @@ import com.nextvm.core.virtualization.process.LaunchPlanner
 import com.nextvm.core.virtualization.process.RecordSnapshot
 import com.nextvm.core.virtualization.process.SessionDecision
 import com.nextvm.core.virtualization.process.SlotLease
-import com.nextvm.core.virtualization.process.SlotLeaseRegistry
 import com.nextvm.core.virtualization.process.SlotReconciler
 import com.nextvm.core.virtualization.process.SlotStatus
 import com.nextvm.core.virtualization.window.VirtualWindowManager
@@ -199,13 +198,12 @@ class VirtualEngine @Inject constructor(
     // Running apps: instanceId -> process slot
 
     // 会话租约：instanceId -> slot/stub（Step 0a 只登记不使用；Step 2 起接管复用）
-    private val slotLeases = SlotLeaseRegistry()
 
     /** P2-3 块 2-a：窗口关闭层（只关 task，不杀进程）。 */
     private val windowCloser: WindowCloser by lazy {
         WindowCloser(
             context = context,
-            slotLeases = slotLeases,
+            slotStateFacade = slotStateFacade,
             stubRegistryProvider = { if (::stubRegistry.isInitialized) stubRegistry else null },
             slotStatusOf = { slot -> slotStatus(force = true).firstOrNull { it.slot == slot } },
         )
@@ -216,7 +214,6 @@ class VirtualEngine @Inject constructor(
         SlotStateService(
             context = context,
             facade = slotStateFacade,
-            slotLeases = slotLeases,
             processManagerProvider = { if (::processManager.isInitialized) processManager else null },
             stubRegistryProvider = { if (::stubRegistry.isInitialized) stubRegistry else null },
             findApp = { id -> findApp(id) },
@@ -821,14 +818,14 @@ class VirtualEngine @Inject constructor(
             // 2. 取会话事实（租约 + 该实例在该 slot 上的真实状态）
             // forceNewSession：故意不传租约 → planner 必走 NEW_SESSION（新 stub → 新 Task），
             // 但也不会释放既有租约（dropLease 需 lease 非空）。
-            val lease = if (forceNewSession) null else slotStateFacade.leaseOf(instanceId, slotLeases.all())
+            val lease = if (forceNewSession) null else slotStateFacade.leaseOf(instanceId, emptyList())
             val leaseStatus = if (lease != null) {
                 slotStatus().firstOrNull { it.slot == lease.slot && it.instanceId == instanceId }
             } else {
                 null
             }
             if (leaseStatus != null && leaseStatus.taskId > 0) {
-                slotLeases.noteTaskId(instanceId, leaseStatus.taskId)
+                slotStateFacade.noteTaskId(instanceId, leaseStatus.taskId)
             }
 
             // 3. Get launch mode from VPMS and convert to string for StubRegistry
@@ -884,7 +881,6 @@ class VirtualEngine @Inject constructor(
                 is LaunchOutcome.Planned -> outcome.plan
             }
             if (plan.dropLease) {
-                slotLeases.release(instanceId)
                 // M3-3 修正：丢弃旧会话租约后必须同步 detach registry，
                 // 否则 registry 残留旧 slot ⇒ 读切换会把实例算到错的槽。
                 slotStateFacade.detachState(instanceId, "drop-lease")
@@ -932,11 +928,10 @@ class VirtualEngine @Inject constructor(
                     stubClass = retry
                 }
                 // 先登记租约再启动：进程起来了但租约缺失会变成 ORPHAN（只能人工清理）
-                slotLeases.acquire(app.processSlot, instanceId, stubClass)
                 DiagnosticsHolder.stage(
                     "slot",
                     "stub-lease acquired instance=$instanceId slot=${app.processSlot} " +
-                        "stub=$stubClass owned=" + slotLeases.stubsOfInstance(instanceId)
+                        "stub=$stubClass owned=" + slotStateFacade.stubsOf(instanceId)
                         .joinToString(",") { it.stubClassName },
                 )
             }
@@ -1097,7 +1092,6 @@ class VirtualEngine @Inject constructor(
         // 位置必须在 SIGKILL 之后：VAMS 记录已清、进程已死。
         // 守卫 1：同 slot 还有别的实例在跑就不归还（L2 未修时两实例共用 slot）。
         // 守卫 2：容器重启后 stubRegistry 可能尚未初始化。
-        slotLeases.release(instanceId)
         // 用 effectiveSlot（含"registry 无记录但 processManager 仍占槽"的兜底），
         // 否则重启后 STOP 不会归还 stub ⇒ 每 slot 5 次启动的限制会被提前耗尽。
         if (effectiveSlot != null && ::stubRegistry.isInitialized &&
@@ -1173,8 +1167,6 @@ class VirtualEngine @Inject constructor(
             // 实例都没了，租约和 stub 记录必须一起清，否则 `byInstance` 永远查得到
             // 一条指向已删实例的租约（会变成 STALE 噪音）。
             // stub 本身按槽整批归还（同一 slot 无其它实例时才还）。
-            slotLeases.release(instanceId)
-            slotStateFacade.detachState(instanceId, "uninstall")
             slotStateFacade.detachState(instanceId, "uninstall")
             if (::stubRegistry.isInitialized &&
                 app.processSlot >= 0 &&
@@ -1457,7 +1449,7 @@ class VirtualEngine @Inject constructor(
      */
     @Synchronized
     fun bringToFront(instanceId: String, taskId: Int = 0): Int {
-        val lease = slotStateFacade.leaseOf(instanceId, slotLeases.all())
+        val lease = slotStateFacade.leaseOf(instanceId, emptyList())
         if (lease == null) {
             DiagnosticsHolder.stage("slot", "bringToFront no-lease instance=$instanceId")
             return 0
@@ -1628,7 +1620,7 @@ class VirtualEngine @Inject constructor(
      * 诊断快照（**只读**）：把"三个真相"并排输出，用于定位槽位/会话缺陷。
      *
      * 三个真相：① `VirtualApp.processSlot`（JSON 持久化的旧值）
-     * ② `processManager` 的实际分配 ③ `slotLeases` 的租约。
+     * ② `processManager` 的实际分配 ③ `SlotStateFacade` 的租约视图。
      * 任一不一致都会让 `LaunchInput.slot` / `stubCandidates` 指错。
      * 见 `docs/计划/计划-第二阶段-槽位缺陷与代理拆分.md` §七/§八。
      */
@@ -1637,7 +1629,7 @@ class VirtualEngine @Inject constructor(
         val pmSlots = runCatching { processManager.getAllSlots() }.getOrNull().orEmpty()
         val pmByInstance = pmSlots.filter { !it.assignedInstanceId.isNullOrEmpty() }
             .associate { it.assignedInstanceId to it.slotIndex }
-        val leases = runCatching { slotLeases.all() }.getOrNull().orEmpty()
+        val leases = runCatching { slotStateFacade.leases(emptyList()) }.getOrNull().orEmpty()
         val leaseByInstance = leases.associateBy { it.instanceId }
         installedAppsRepo.list().forEach { app ->
             val pmSlot = pmByInstance[app.instanceId]
