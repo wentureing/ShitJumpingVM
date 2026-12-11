@@ -833,7 +833,12 @@ class VirtualEngine @Inject constructor(
                 }
                 is LaunchOutcome.Planned -> outcome.plan
             }
-            if (plan.dropLease) slotLeases.release(instanceId)
+            if (plan.dropLease) {
+                slotLeases.release(instanceId)
+                // M3-3 修正：丢弃旧会话租约后必须同步 detach registry，
+                // 否则 registry 残留旧 slot ⇒ 读切换会把实例算到错的槽。
+                shadowDetach(instanceId, "drop-lease")
+            }
 
             // 5. 执行：先试切前台；失败降级为"沿用原 stub 重开"（不能再分配新 stub）
             if (plan.decision == SessionDecision.BRING_TO_FRONT) {
@@ -1206,11 +1211,14 @@ class VirtualEngine @Inject constructor(
         val records = slotRecords()
         val result = runCatching {
             val (procs, tasks) = SlotStatusProbe.snapshot(context)
-            // M3-3 读切换：租约视图 = registry 优先 + 旧租约兜底
+            // M3-3 读切换：租约视图 = registry 优先 + 旧租约兜底；
+            // registry=N 是 registry 里的实例数，legacyOnly=M 是"只存在于旧租约"的数量
+            // （M>0 ⇒ registry 覆盖不全；反向"registry 有、租约无"就是残影，应被 §3.2 的 detach 消除）
             val leases = currentLeases()
+            val legacyOnly = slotLeases.all().count { l -> instanceRegistry.byInstance(l.instanceId) == null }
             DiagnosticsHolder.stage(
                 "slot",
-                "slot-source registry=${instanceRegistry.snapshot().size} " +
+                "slot-source registry=${instanceRegistry.snapshot().size} legacyOnly=$legacyOnly " +
                     "total=${leases.size}",
             )
             SlotReconciler.reconcile(
@@ -1351,7 +1359,14 @@ class VirtualEngine @Inject constructor(
         stub: String?,
         source: String,
     ) {
-        val runtime = instanceRegistry.attach(instanceId, packageName, slot)
+        var runtime = instanceRegistry.attach(instanceId, packageName, slot)
+        // 自愈：attach 幂等会返回既有记录；若它的 slot 与本次不同（旧会话被 dropLease 丢弃过、
+        // 但没 detach），说明 registry 残留了旧 slot ⇒ 重建，避免读切换后把实例算到错的槽。
+        if (runtime.slot != slot) {
+            instanceRegistry.detach(instanceId)
+            runtime = instanceRegistry.attach(instanceId, packageName, slot)
+            hookStage("shadow-reattach instance=$instanceId from=${runtime.slot} to=$slot")
+        }
         // claimStub 返回 null = 该 stub 已登记在别的实例名下（影子阶段的冲突信号，不影响行为）
         val claimed = stub?.let { instanceRegistry.claimStub(instanceId, listOf(it)) }
         hookStage(
@@ -1497,6 +1512,8 @@ class VirtualEngine @Inject constructor(
         for (lease in plan.releaseLeases) {
             slotLeases.release(lease.instanceId)
             runningApps.remove(lease.instanceId)
+            // M3-3 修正：回收 STALE 时必须同步 detach registry，否则残留为"幽灵实例"
+            shadowDetach(lease.instanceId, "reclaim")
             updateAppState(lease.instanceId) { it.copy(isRunning = false) }
         }
         for (slot in plan.releaseStubsForSlots) {
@@ -1649,6 +1666,10 @@ class VirtualEngine @Inject constructor(
         val closed = targets.count { closeWindow(it) }
         if (::stubRegistry.isInitialized) stubRegistry.releaseAllStubsForSlot(slot)
         processManager.releaseSlot(slot)
+        // M3-3 修正：兜底清槽时，registry 里挂在该 slot 的实例也要注销，否则读切换后仍是幽灵
+        instanceRegistry.snapshot()
+            .filter { it.slot == slot }
+            .forEach { shadowDetach(it.instanceId, "close-slot-fallback") }
         DiagnosticsHolder.stage(
             "slot",
             "close-slot-fallback slot=$slot closedTasks=$closed (no instanceId)",
