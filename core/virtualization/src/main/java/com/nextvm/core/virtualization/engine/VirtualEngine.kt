@@ -163,6 +163,39 @@ class VirtualEngine @Inject constructor(
     // ClassLoader cache: instanceId -> DexClassLoader
     private val classLoaders = mutableMapOf<String, ClassLoader>()
 
+    /** P2-3 块 2-b'：LoadedApk / ClassLoader 的构造与缓存（纯构造，无业务状态）。 */
+    private val frameworkFactory: FrameworkLoadedApkFactory by lazy {
+        FrameworkLoadedApkFactory(
+            context = context,
+            sandboxManager = sandboxManager,
+            nativeHookBridge = nativeHookBridge,
+            virtualClassLoaderFactory = { apkPath, instanceId, parentDir, app ->
+                VirtualClassLoader.createClassLoader(
+                    apkPath = apkPath,
+                    instanceId = instanceId,
+                    parentDir = parentDir,
+                    prebuiltLibrarySearchPath = app?.librarySearchPath?.ifEmpty { null },
+                    splitApkPaths = app?.splitApkPaths ?: emptyList(),
+                )
+            },
+            virtualRootProvider = { ensureVirtualRoot() },
+            findApp = { id -> findApp(id) },
+            classLoaders = classLoaders,
+            applicationInfoOf = { pkg -> serviceManager.packageManager.getApplicationInfo(pkg) },
+            splitNamesOf = { pkg -> serviceManager.packageManager.getRecord(pkg)?.packageInfo?.splitNames },
+            onStage = { msg -> hookStage(msg) },
+        )
+    }
+
+    /** 与 `createVirtualDirectories()` 用同一路径，避免不一致。 */
+    private fun ensureVirtualRoot(): File {
+        if (!::virtualRoot.isInitialized) {
+            virtualRoot = File(context.filesDir, VirtualConstants.VIRTUAL_DIR)
+            virtualRoot.mkdirs()
+        }
+        return virtualRoot
+    }
+
     // Running apps: instanceId -> process slot
     private val runningApps = mutableMapOf<String, Int>()
 
@@ -1507,96 +1540,8 @@ class VirtualEngine @Inject constructor(
     /**
      * Get or create the ClassLoader for a virtual app (used lazily in child processes).
      */
-    fun getOrCreateClassLoader(instanceId: String, apkPath: String): ClassLoader {
-        // v138: ensure native hooks are installed synchronously BEFORE
-        // building any classloader. initNativeHooks runs on VE.initialize's
-        // background thread and was unsynchronized, so the first
-        // getOrCreateClassLoader could run while native was not ready:
-        // Kotlin rules registered but native map empty -> synthetic APK
-        // open failed -> empty DexPathList (v136/v137 crashes). init is
-        // now @Synchronized and idempotent: already initialized returns
-        // immediately, otherwise it installs here on the calling thread.
-        try {
-            nativeHookBridge.initNativeHooks(context)
-        } catch (e: Exception) {
-            Timber.tag(TAG).w("v138 native init failed: ${e.message}")
-        }
-        // v137 path fidelity: register the file-I/O redirections BEFORE
-        // any classloader is built. v136 registered them later in
-        // ensureGuestApplicationBooted (bind time), but the framework
-        // classloader is built from the synthetic sourceDir here — before
-        // the rules existed — so the DexPathList came out empty and was
-        // cached, crashing StartPageActivity with ClassNotFoundException.
-        // This covers every caller (ATHook + boot); registration is
-        // idempotent (same keys overwritten).
-        findApp(instanceId)?.let { app ->
-            if (VirtualConstants.isPathFidelityGuest(app.packageName)) {
-                try {
-                    nativeHookBridge.setupPathFidelityRedirections(
-                        app.packageName,
-                        instanceId,
-                        sandboxManager.getAppDir(instanceId).absolutePath,
-                        apkPath
-                    )
-                } catch (e: Exception) {
-                    Timber.tag(TAG).w("v137-pathfidelity setup failed: ${e.message}")
-                }
-            }
-        }
-        // v139 probe: record redirect state BEFORE any classloader is
-        // built. Written to a dedicated file (not GuestBreadcrumb, whose
-        // log() drops lines before begin()) so it survives the crash that
-        // follows when the DexPathList comes out empty. cached=false on
-        // the first call marks the build this probe precedes.
-        findApp(instanceId)?.let { app ->
-            if (VirtualConstants.isPathFidelityGuest(app.packageName)) {
-                try {
-                    val synth = VirtualConstants.syntheticApkPath(app.packageName)
-                    val synthOpen = try {
-                        java.io.FileInputStream(synth).use { it.read(); "OK" }
-                    } catch (e: Exception) {
-                        "FAIL ${e.javaClass.simpleName}:${e.message}"
-                    }
-                    val realOpen = try {
-                        java.io.FileInputStream(apkPath).use { it.read(); "OK" }
-                    } catch (e: Exception) {
-                        "FAIL ${e.javaClass.simpleName}:${e.message}"
-                    }
-                    val filesDir = java.io.File(sandboxManager.getAppDir(instanceId), "files")
-                    filesDir.mkdirs()
-                    DiagOutput.appendIn(
-                        filesDir, DiagFiles.v139Probe(),
-                        "cached=${classLoaders.containsKey(instanceId)} " +
-                        "nativeAvailable=${nativeHookBridge.isNativeAvailable()} " +
-                        "nativeCount=${nativeHookBridge.getNativeRedirectCount()} " +
-                        "kotlinRules=${nativeHookBridge.getPathRedirectSnapshot()} " +
-                        "synth=$synth synthOpen=$synthOpen apkPath=$apkPath realOpen=$realOpen\n"
-                    )
-                } catch (e: Exception) {
-                    Timber.tag(TAG).w("v139 probe failed: ${e.message}")
-                }
-            }
-        }
-        return classLoaders.getOrPut(instanceId) {
-            if (!::virtualRoot.isInitialized) {
-                // Use the SAME path as createVirtualDirectories() to avoid path mismatch
-                virtualRoot = File(context.filesDir, VirtualConstants.VIRTUAL_DIR)
-                virtualRoot.mkdirs()
-            }
-            val app = findApp(instanceId)
-            val frameworkCl = app?.let { createFrameworkClassLoader(it) }
-            val cl = frameworkCl ?: VirtualClassLoader.createClassLoader(
-                apkPath = apkPath,
-                instanceId = instanceId,
-                parentDir = virtualRoot,
-                prebuiltLibrarySearchPath = app?.librarySearchPath?.ifEmpty { null },
-                splitApkPaths = app?.splitApkPaths ?: emptyList()
-            )
-            val pkg = app?.packageName ?: instanceId.substringBefore('_')
-            GuestClassLoaderRegistry.register(pkg, instanceId, cl)
-            cl
-        }
-    }
+    fun getOrCreateClassLoader(instanceId: String, apkPath: String): ClassLoader =
+        frameworkFactory.getOrCreateClassLoader(instanceId, apkPath)
 
     /**
      * Build the guest ClassLoader through the framework's own LoadedApk
@@ -1617,213 +1562,8 @@ class VirtualEngine @Inject constructor(
      * Returns null on any failure; the caller falls back to the manual
      * VirtualClassLoader path.
      */
-    /** Framework LoadedApk per guest instance (android.app.LoadedApk, kept as Any). */
-    private val frameworkLoadedApks = mutableMapOf<String, Any>()
-
-    /** The framework LoadedApk created for this instance, if the framework path engaged. */
-    fun frameworkLoadedApkFor(instanceId: String): Any? = frameworkLoadedApks[instanceId]
-
-    /**
-     * Obtain (and cache) the framework LoadedApk for a guest via
-     * ActivityThread.getPackageInfoNoCheck on the guest's
-     * ApplicationInfo. Returns null on any failure.
-     */
-    private fun createFrameworkLoadedApk(app: VirtualApp): Any? {
-        frameworkLoadedApks[app.instanceId]?.let { cached ->
-            GuestBreadcrumb.log(
-                "createFrameworkLoadedApk cache hit pkg=${app.packageName} " +
-                    loadedApkWitness(cached)
-            )
-            return cached
-        }
-        return try {
-            val baseInfo = serviceManager.packageManager.getApplicationInfo(app.packageName)
-                ?: return null
-            val appInfo = ApplicationInfo(baseInfo).apply {
-                sourceDir = app.apkPath
-                publicSourceDir = app.apkPath
-                dataDir = app.dataDir
-                nativeLibraryDir = app.libDir
-                processName = app.packageName
-                targetSdkVersion = app.targetSdkVersion
-                if (app.splitApkPaths.isNotEmpty()) {
-                    splitSourceDirs = app.splitApkPaths.toTypedArray()
-                    splitPublicSourceDirs = app.splitApkPaths.toTypedArray()
-                    // LoadedApk walks splitNames in lockstep with
-                    // splitSourceDirs; the VPMS copy leaves it null,
-                    // which NPEs inside LoadedApk.getClassLoader for
-                    // split guests. Prefer the install-parse names.
-                    splitNames = serviceManager.packageManager
-                        .getRecord(app.packageName)?.packageInfo?.splitNames
-                        ?: app.splitApkPaths.map { path ->
-                            path.substringAfterLast('/')
-                                .removeSuffix(".apk")
-                                .substringAfter("_split_", "")
-                        }.toTypedArray()
-                }
-                uid = android.os.Process.myUid()
-                deviceProtectedDataDir = dataDir
-                // v142: the v136 framework-info spoof is REVERTED. A
-                // synthetic sourceDir breaks native code that libart loads
-                // without GOT patching (libart lives in a linker namespace
-                // the patch pass never enumerates — v139/v141): its dex
-                // opens bypass the redirect (empty DexPathList) and its
-                // direct native loads crash in .so init. So the framework
-                // LoadedApk keeps the real sandbox paths above (v135
-                // behavior, bootable), while the Java-layer getters
-                // (VirtualContext/PM/VAM, v135) still report synthetic
-                // paths — the face tap now tests the Java-level path
-                // hypothesis against a working guest.
-                // LoadedApk.makeApplication() instantiates
-                // ApplicationInfo.className; the VPMS copies leave it
-                // null, which silently substitutes a default
-                // android.app.Application — a packer's stub Application
-                // would then never run at all. The install parse stored
-                // the real manifest application class on the VirtualApp.
-                if (app.applicationClassName != null) {
-                    className = app.applicationClassName
-                }
-            }
-            val atClass = Class.forName("android.app.ActivityThread")
-            val activityThread = atClass.getMethod("currentActivityThread").invoke(null)
-                ?: return null
-            val compatClass = Class.forName("android.content.res.CompatibilityInfo")
-            val compat = compatClass.getField("DEFAULT_COMPATIBILITY_INFO").get(null)
-            GuestBreadcrumb.log(
-                "createFrameworkLoadedApk call pkg=${app.packageName} appInfo.packageName=" +
-                    appInfo.packageName + " appInfo.className=" + appInfo.className +
-                    " appInfo.sourceDir=" + appInfo.sourceDir
-            )
-            val loadedApk = atClass
-                .getMethod("getPackageInfoNoCheck", ApplicationInfo::class.java, compatClass)
-                .invoke(activityThread, appInfo, compat)
-                ?: return null
-            GuestBreadcrumb.log(
-                "createFrameworkLoadedApk result " + loadedApkWitness(loadedApk) +
-                    mPackagesWitness(app.packageName)
-            )
-            frameworkLoadedApks[app.instanceId] = loadedApk
-            loadedApk
-        } catch (e: Exception) {
-            Timber.tag(TAG).w(e, "Framework LoadedApk failed for ${app.packageName}")
-            null
-        }
-    }
-
-    /**
-     * v52 diagnostic: compact identity summary of a framework LoadedApk
-     * (identity hash + package fields + whether an Application is
-     * already attached). Never throws.
-     */
-    private fun loadedApkWitness(loadedApk: Any): String {
-        fun field(name: String): Any? = try {
-            var cls: Class<*>? = loadedApk.javaClass
-            var f: java.lang.reflect.Field? = null
-            while (cls != null && f == null) {
-                f = try {
-                    cls.getDeclaredField(name)
-                } catch (e: NoSuchFieldException) {
-                    null
-                }
-                if (f == null) cls = cls.superclass
-            }
-            f?.apply { isAccessible = true }?.get(loadedApk)
-        } catch (e: Exception) {
-            null
-        }
-        val ai = field("mApplicationInfo") as? ApplicationInfo
-        val app = field("mApplication")
-        val appDesc = if (app == null) {
-            "null"
-        } else {
-            app.javaClass.name + "#" + System.identityHashCode(app)
-        }
-        return "loadedApk=#" + System.identityHashCode(loadedApk) +
-            " mPackageName=" + field("mPackageName") +
-            " ai.packageName=" + ai?.packageName +
-            " ai.sourceDir=" + ai?.sourceDir +
-            " mApplication=" + appDesc
-    }
-
-    /**
-     * v52 diagnostic: identity hashes of the LoadedApks currently
-     * registered in ActivityThread.mPackages under the guest and host
-     * package names. Never throws.
-     */
-    private fun mPackagesWitness(guestPkg: String): String {
-        return try {
-            val atClass = Class.forName("android.app.ActivityThread")
-            val activityThread = atClass.getMethod("currentActivityThread").invoke(null)
-                ?: return " mPackages=<no ActivityThread>"
-            var cls: Class<*>? = atClass
-            var f: java.lang.reflect.Field? = null
-            while (cls != null && f == null) {
-                f = try {
-                    cls.getDeclaredField("mPackages")
-                } catch (e: NoSuchFieldException) {
-                    null
-                }
-                if (f == null) cls = cls.superclass
-            }
-            f?.isAccessible = true
-            val packages = f?.get(activityThread) as? android.util.ArrayMap<*, *>
-                ?: return " mPackages=<null>"
-            fun refHash(key: String): Int {
-                val ref = packages[key] as? java.lang.ref.WeakReference<*>
-                val obj = ref?.get() ?: return -1
-                return System.identityHashCode(obj)
-            }
-            " mPackages[guest]=#" + refHash(guestPkg) +
-                " mPackages[host]=#" + refHash(context.packageName)
-        } catch (e: Exception) {
-            " mPackages=<error ${e.javaClass.simpleName}>"
-        }
-    }
-
-    private fun createFrameworkClassLoader(app: VirtualApp): ClassLoader? {
-        return try {
-            val loadedApk = createFrameworkLoadedApk(app) ?: return null
-            // v143: the v140 preset is REMOVED. It built a PathClassLoader
-            // whose parent was the engine's own (host) classloader, and
-            // v142 died on a same-package cross-loader split at the first
-            // AppCompat UI (privacy dialog): AppCompatDrawableManager from
-            // the shell's in-memory dex could not access package-private
-            // ResourceManagerInternal.getDrawable, i.e. the two classes
-            // landed under different loaders (IllegalAccessError). The
-            // preset was only ever needed because the framework sourceDir
-            // was synthetic (v139: ART dex opens bypass the redirect); v142
-            // restored the framework sourceDir to the real sandbox APK, so
-            // the framework's own getClassLoader() below now builds a
-            // normal DexPathList — the v135 loader configuration, which
-            // had no such split. If the dialog survives, the preset was
-            // the splitter; if the same error recurs, the split is in the
-            // in-memory dex loading itself.
-            val classLoader = loadedApk.javaClass.getMethod("getClassLoader")
-                .invoke(loadedApk) as? ClassLoader
-                ?: return null
-            Timber.tag(TAG).i(
-                "Framework LoadedApk classloader for ${app.packageName}: " +
-                    "${classLoader.javaClass.name}, parents: ${parentChainOf(classLoader)}"
-            )
-            classLoader
-        } catch (e: Exception) {
-            Timber.tag(TAG).w(
-                e,
-                "Framework classloader failed for ${app.packageName}, falling back to manual"
-            )
-            null
-        }
-    }
-
-    private fun parentChainOf(classLoader: ClassLoader): String {
-        val names = mutableListOf<String>()
-        var current: ClassLoader? = classLoader.parent
-        while (current != null) {
-            names.add(current.javaClass.simpleName)
-            current = current.parent
-        }
-        return names.joinToString(" -> ")
-    }
+    /** 该实例的框架 LoadedApk（框架路径生效时才有）。 */
+    fun frameworkLoadedApkFor(instanceId: String): Any? = frameworkFactory.frameworkLoadedApkFor(instanceId)
 
     /**
      * Get a VirtualApp by instance ID.
@@ -2512,7 +2252,7 @@ class VirtualEngine @Inject constructor(
                     frameworkLoadedApk = if (
                         DebugFlags.isOn(DebugFlags.FRAMEWORK_BIND, true)
                     ) {
-                        frameworkLoadedApks[instanceId]
+                        frameworkFactory.frameworkLoadedApkFor(instanceId)
                     } else {
                         // 采 legacy 路径样本用：classloader 仍由 framework 建，只让 VAM 手工装配。
                         // 不额外打点：路径事实由 bindApplication 的 `frameworkLoadedApk=` 表达，
