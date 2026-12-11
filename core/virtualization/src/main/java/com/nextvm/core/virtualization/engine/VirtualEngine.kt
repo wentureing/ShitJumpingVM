@@ -36,6 +36,7 @@ import com.nextvm.core.virtualization.lifecycle.VirtualApplicationManager
 import com.nextvm.core.virtualization.lifecycle.VirtualConfigurationManager
 import com.nextvm.core.virtualization.lifecycle.VirtualResourceManager
 import com.nextvm.core.virtualization.process.InstanceRuntimeRegistry
+import com.nextvm.core.virtualization.process.SlotStateFacade
 import com.nextvm.core.virtualization.process.VirtualMultiProcessManager
 import com.nextvm.core.virtualization.process.LaunchInput
 import com.nextvm.core.virtualization.process.LaunchOutcome
@@ -153,8 +154,8 @@ class VirtualEngine @Inject constructor(
      * M3-2 影子状态：**只写不读**（读写判断仍走旧状态），用于对照与后续 M3-3/M3-4 切换。
      * lazy 避免与 initialize() 的 Step 顺序耦合（第一个写点才创建）。
      */
-    private val instanceRegistry: InstanceRuntimeRegistry by lazy {
-        InstanceRuntimeRegistry(VirtualConstants.MAX_PROCESS_SLOTS)
+    private val slotStateFacade: SlotStateFacade by lazy {
+        SlotStateFacade(InstanceRuntimeRegistry(VirtualConstants.MAX_PROCESS_SLOTS)) { hookStage(it) }
     }
 
     // Virtual directories
@@ -837,7 +838,7 @@ class VirtualEngine @Inject constructor(
                 slotLeases.release(instanceId)
                 // M3-3 修正：丢弃旧会话租约后必须同步 detach registry，
                 // 否则 registry 残留旧 slot ⇒ 读切换会把实例算到错的槽。
-                shadowDetach(instanceId, "drop-lease")
+                slotStateFacade.detachState(instanceId, "drop-lease")
             }
 
             // 5. 执行：先试切前台；失败降级为"沿用原 stub 重开"（不能再分配新 stub）
@@ -852,7 +853,7 @@ class VirtualEngine @Inject constructor(
                     updateAppState(instanceId) {
                         it.copy(isRunning = true, lastLaunchedAt = System.currentTimeMillis())
                     }
-                    shadowAttach(instanceId, app.packageName, plan.slot, lease?.stubClassName, "reuse")
+                    slotStateFacade.attachState(instanceId, app.packageName, plan.slot, lease?.stubClassName, "reuse")
                     Timber.tag(TAG).i(
                         "Reused live session: ${app.appName} (slot=${plan.slot} task=$taskId)"
                     )
@@ -922,7 +923,7 @@ class VirtualEngine @Inject constructor(
 
             // 8. Register in running apps
             runningApps[instanceId] = app.processSlot
-            shadowAttach(instanceId, app.packageName, app.processSlot, stubClass, "launch")
+            slotStateFacade.attachState(instanceId, app.packageName, app.processSlot, stubClass, "launch")
 
             // 8.3: Activate external storage hooks for this instance.
             // This redirects Environment.getExternalStorageDirectory() and
@@ -973,7 +974,7 @@ class VirtualEngine @Inject constructor(
      */
     fun stopApp(instanceId: String): VmResult<Unit> {
         val slot = runningApps.remove(instanceId)
-        shadowDetach(instanceId, "stop")
+        slotStateFacade.detachState(instanceId, "stop")
         val pmSlot = processManager.getSlotForInstance(instanceId)
         // slot 可能为 null（容器重启后 runningApps 是空的），用 processManager 兜底 ——
         // 否则 releaseSlot 会被跳过，槽永久占用。
@@ -1114,7 +1115,7 @@ class VirtualEngine @Inject constructor(
             // stub 本身按槽整批归还（同一 slot 无其它实例时才还）。
             slotLeases.release(instanceId)
             runningApps.remove(instanceId)
-            shadowDetach(instanceId, "uninstall")
+            slotStateFacade.detachState(instanceId, "uninstall")
             if (::stubRegistry.isInitialized &&
                 app.processSlot >= 0 &&
                 runningApps.values.none { it == app.processSlot }
@@ -1208,17 +1209,17 @@ class VirtualEngine @Inject constructor(
     fun slotStatus(force: Boolean = false): List<SlotStatus> {
         val now = System.currentTimeMillis()
         if (!force && now - lastSlotStatusAtMs < SLOT_STATUS_TTL_MS) return lastSlotStatus
-        val records = slotRecords()
+        val records = slotStateFacade.records(runningApps.keys) { id -> findApp(id)?.packageName }
         val result = runCatching {
             val (procs, tasks) = SlotStatusProbe.snapshot(context)
             // M3-3 读切换：租约视图 = registry 优先 + 旧租约兜底；
             // registry=N 是 registry 里的实例数，legacyOnly=M 是"只存在于旧租约"的数量
             // （M>0 ⇒ registry 覆盖不全；反向"registry 有、租约无"就是残影，应被 §3.2 的 detach 消除）
-            val leases = currentLeases()
-            val legacyOnly = slotLeases.all().count { l -> instanceRegistry.byInstance(l.instanceId) == null }
+            val leases = slotStateFacade.leases(slotLeases.all())
+            val legacyOnly = slotStateFacade.legacyOnlyCount(slotLeases.all())
             DiagnosticsHolder.stage(
                 "slot",
-                "slot-source registry=${instanceRegistry.snapshot().size} legacyOnly=$legacyOnly " +
+                "slot-source registry=${slotStateFacade.registrySize()} legacyOnly=$legacyOnly " +
                     "total=${leases.size}",
             )
             SlotReconciler.reconcile(
@@ -1315,7 +1316,7 @@ class VirtualEngine @Inject constructor(
             runCatching { stubRegistry.markInUse(stub) }
             runningApps[instanceId] = st.slot
             updateAppState(instanceId) { it.copy(isRunning = true) }
-            shadowAttach(
+            slotStateFacade.attachState(
                 instanceId,
                 findApp(instanceId)?.packageName ?: instanceId.substringBefore('_'),
                 st.slot,
@@ -1349,69 +1350,8 @@ class VirtualEngine @Inject constructor(
         runCatching { DiagnosticsHolder.error("hook", msg, cause) }
     }
 
-    // ---- M3-2 影子双写：只写 `instanceRegistry`，**不参与任何判断**（读仍走旧状态） ----
-    // 判据：新增 shadow-* 打点后，行为与 golden 逐字不变；影子快照与旧状态一致。
-
-    private fun shadowAttach(
-        instanceId: String,
-        packageName: String,
-        slot: Int,
-        stub: String?,
-        source: String,
-    ) {
-        var runtime = instanceRegistry.attach(instanceId, packageName, slot)
-        // 自愈：attach 幂等会返回既有记录；若它的 slot 与本次不同（旧会话被 dropLease 丢弃过、
-        // 但没 detach），说明 registry 残留了旧 slot ⇒ 重建，避免读切换后把实例算到错的槽。
-        if (runtime.slot != slot) {
-            instanceRegistry.detach(instanceId)
-            runtime = instanceRegistry.attach(instanceId, packageName, slot)
-            hookStage("shadow-reattach instance=$instanceId from=${runtime.slot} to=$slot")
-        }
-        // claimStub 返回 null = 该 stub 已登记在别的实例名下（影子阶段的冲突信号，不影响行为）
-        val claimed = stub?.let { instanceRegistry.claimStub(instanceId, listOf(it)) }
-        hookStage(
-            "shadow-attach src=$source instance=$instanceId slot=${runtime.slot} " +
-                "stub=${stub ?: "-"} claimed=${claimed ?: "CONFLICT"} " +
-                "stubs=${instanceRegistry.stubsOfInstance(instanceId).size}",
-        )
-    }
-
-    private fun shadowDetach(instanceId: String, source: String) {
-        val was = instanceRegistry.detach(instanceId)
-        hookStage("shadow-detach src=$source instance=$instanceId was=${was?.slot ?: "-"}")
-    }
-
-    // ---- M3-3 读切换：状态查询以 registry 为主，registry 为空时回退旧租约 ----
-
-    /**
-     * 租约视图（M3-3 读切换）：**registry 优先 + 旧租约兜底合并**。
-     *
-     * 不能直接替换：registry 只覆盖"本次启动/收养过的实例"，而容器重启后
-     * `loadInstalledApps` 不会 attach ⇒ 磁盘上仍有租约的实例（正是 STALE 要清理的那批）
-     * 只存在于 `slotLeases`。直接替换会让它们从判定里消失 ⇒ STALE 永不回收。
-     */
-    private fun currentLeases(): List<SlotLease> {
-        val fromRegistry = instanceRegistry.snapshot().map { rt ->
-            SlotLease(
-                slot = rt.slot,
-                instanceId = rt.instanceId,
-                stubClassName = rt.stubs.firstOrNull() ?: "",
-                acquiredAtMs = rt.attachedAtMs,
-                taskId = rt.taskId,
-            )
-        }
-        val covered = fromRegistry.mapTo(HashSet()) { it.instanceId }
-        val legacy = slotLeases.all().filter { it.instanceId !in covered }
-        return fromRegistry + legacy
-    }
-
-    /** 实例记录：registry 与 `runningApps` 的并集（registry 认识但 runningApps 漏掉的也要能查到包名）。 */
-    private fun slotRecords(): List<RecordSnapshot> {
-        val ids = LinkedHashSet<String>()
-        ids += instanceRegistry.snapshot().map { it.instanceId }
-        ids += runningApps.keys
-        return ids.mapNotNull { id -> findApp(id)?.let { RecordSnapshot(id, it.packageName) } }
-    }
+    // 状态读写收口在 `process/SlotStateFacade`（P2-1）：attach/detach 策略、租约合并、
+    // 按 slot 注销都在那边；本类只调用，不再持有这些逻辑。
 
     /**
      * **唯一的钩子绑定入口**：把本引擎的回调/路由挂到其它对象上。
@@ -1485,10 +1425,10 @@ class VirtualEngine @Inject constructor(
         // 顺序很重要：收养后 ORPHAN → RUNNING，避免被后面的判定当成可回收对象。
         val adopted = runCatching { adoptOrphans() }.getOrElse { 0 }
         val plan = runCatching {
-            val records = slotRecords()
+            val records = slotStateFacade.records(runningApps.keys) { id -> findApp(id)?.packageName }
             val (procs, tasks) = SlotStatusProbe.snapshot(context)
             SlotReconciler.reconcile(
-                leases = currentLeases(),
+                leases = slotStateFacade.leases(slotLeases.all()),
                 procs = procs,
                 tasks = tasks,
                 records = records,
@@ -1513,7 +1453,7 @@ class VirtualEngine @Inject constructor(
             slotLeases.release(lease.instanceId)
             runningApps.remove(lease.instanceId)
             // M3-3 修正：回收 STALE 时必须同步 detach registry，否则残留为"幽灵实例"
-            shadowDetach(lease.instanceId, "reclaim")
+            slotStateFacade.detachState(lease.instanceId, "reclaim")
             updateAppState(lease.instanceId) { it.copy(isRunning = false) }
         }
         for (slot in plan.releaseStubsForSlots) {
@@ -1667,9 +1607,7 @@ class VirtualEngine @Inject constructor(
         if (::stubRegistry.isInitialized) stubRegistry.releaseAllStubsForSlot(slot)
         processManager.releaseSlot(slot)
         // M3-3 修正：兜底清槽时，registry 里挂在该 slot 的实例也要注销，否则读切换后仍是幽灵
-        instanceRegistry.snapshot()
-            .filter { it.slot == slot }
-            .forEach { shadowDetach(it.instanceId, "close-slot-fallback") }
+        slotStateFacade.detachSlot(slot)
         DiagnosticsHolder.stage(
             "slot",
             "close-slot-fallback slot=$slot closedTasks=$closed (no instanceId)",
