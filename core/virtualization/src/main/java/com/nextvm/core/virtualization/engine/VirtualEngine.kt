@@ -1008,8 +1008,8 @@ class VirtualEngine @Inject constructor(
         // **先清 AMS 任务，再 SIGKILL**：反过来时 Activity 已处于"进程已死"的怪异状态，
         // finishAndRemoveTask 可能失败；而且 AMS 的 TaskRecord 残留会让下次 LAUNCH
         // 拿到 START_DELIVERED_TO_TOP(3) ⇒ 不创建进程 ⇒ 静默失败。
-        // 判据用 **instanceId**（不是 slot / 类名）—— 见 closeWindowsOfInstance 的 KDoc。
-        val closed = runCatching { closeWindowsOfInstance(instanceId) }.getOrDefault(0)
+        // 判据用 **instanceId**（不是 slot / 类名）—— 见 WindowCloser 的 KDoc。
+        val closed = runCatching { windowCloser.closeWindowsOfInstance(instanceId) }.getOrDefault(0)
         DiagnosticsHolder.stage(
             "slot",
             "stop cleanup-instance instance=$instanceId closedTasks=$closed",
@@ -1375,17 +1375,6 @@ class VirtualEngine @Inject constructor(
      *
      * 多任务场景：本方法是"关掉该实例的全部窗口"（L1）；要连进程一起停用 [stopApp]。
      */
-    @Synchronized
-    /**
-     * L1 按 slot 关掉它的全部窗口（内部用；`reconcileSlots` 清 STALE 时调）。
-     *
-     * 先按 `instanceId` 清，**清到 0 个时退回按 taskRefs 清**：`CONFLICT` 场景下 task 的
-     * `baseIntent` 被后来者覆盖，它的 `instanceId` 与租约对不上（实测 slot 0 租约是 via，
-     * task 却是 probe 的），此时 [closeWindowsOfInstance] 匹配不到任何 task。
-     * 若直接 return，兜底永远到不了 ⇒ 残留 task 永久留着 ⇒ 下次 LAUNCH 又 `code=3`。
-     * 见 `docs/输出/记录/记录-20261203-槽位与路由缺陷.md` §十一。
-     */
-    @Synchronized
     /**
      * L2 **用户"清理槽位"**：停掉该槽的实例（清窗口 → 杀进程 → 释放槽位/租约/stub）。
      *
