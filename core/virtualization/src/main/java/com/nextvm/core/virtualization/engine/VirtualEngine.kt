@@ -47,7 +47,6 @@ import com.nextvm.core.virtualization.process.SlotLease
 import com.nextvm.core.virtualization.process.SlotLeaseRegistry
 import com.nextvm.core.virtualization.process.SlotReconciler
 import com.nextvm.core.virtualization.process.SlotStatus
-import com.nextvm.core.virtualization.process.SlotStatusProbe
 import com.nextvm.core.virtualization.window.VirtualWindowManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -170,6 +169,16 @@ class VirtualEngine @Inject constructor(
     // 会话租约：instanceId -> slot/stub（Step 0a 只登记不使用；Step 2 起接管复用）
     private val slotLeases = SlotLeaseRegistry()
 
+    /** P2-3 块 2-a：窗口关闭层（只关 task，不杀进程）。 */
+    private val windowCloser: WindowCloser by lazy {
+        WindowCloser(
+            context = context,
+            slotLeases = slotLeases,
+            stubRegistryProvider = { if (::stubRegistry.isInitialized) stubRegistry else null },
+            slotStatusOf = { slot -> slotStatus(force = true).firstOrNull { it.slot == slot } },
+        )
+    }
+
     /** P2-3 块 2：状态查询/收养/回收都委托给它（依赖靠回调注入，避免与门面成环）。 */
     private val slotStateService: SlotStateService by lazy {
         SlotStateService(
@@ -181,7 +190,7 @@ class VirtualEngine @Inject constructor(
             runningApps = runningApps,
             findApp = { id -> findApp(id) },
             updateAppState = { id, f -> updateAppState(id, f) },
-            closeWindowsOfSlot = { slot -> closeWindowsOfSlot(slot) },
+            closeWindowsOfSlot = { slot -> windowCloser.closeWindowsOfSlot(slot) },
             onStage = { msg -> hookStage(msg) },
         )
     }
@@ -1343,32 +1352,7 @@ class VirtualEngine @Inject constructor(
     fun reconcileSlots(): Int = slotStateService.reconcileSlots()
 
     /** L1 关一个窗口（= 一个 AMS task）：只清它，不杀进程；归还它独占的 stub。 */
-    fun closeWindow(taskId: Int): Boolean {
-        if (taskId <= 0) return false
-        // 清掉之前先记下它用的是哪个 stub —— finishAndRemoveTask 之后就查不到了
-        val stubOfTask = runCatching { SlotStatusProbe.appTasks(context) }
-            .getOrDefault(emptyList())
-            .firstOrNull { it.taskId == taskId }
-            ?.topComponent
-        val ok = runCatching {
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
-                ?: return@runCatching false
-            val task = am.appTasks.firstOrNull { it.taskInfo.taskId == taskId }
-                ?: return@runCatching false
-            task.finishAndRemoveTask()
-            DiagnosticsHolder.stage("slot", "closed task=$taskId stub=${stubOfTask ?: "-"}")
-            true
-        }.getOrElse { t ->
-            DiagnosticsHolder.error(
-                "slot",
-                "closeWindow failed task=$taskId: " + t.javaClass.simpleName,
-                t,
-            )
-            false
-        }
-        if (ok) releaseStubIfUnused(stubOfTask)
-        return ok
-    }
+    fun closeWindow(taskId: Int): Boolean = windowCloser.closeWindow(taskId)
 
     /**
      * 归还一个**已无 task 指向**的 stub（stub 占用 + 租约记录必须成对清）。
@@ -1376,20 +1360,7 @@ class VirtualEngine @Inject constructor(
      * 成对的理由：若只归还 stub 不作废租约，租约会指向一个可能被别的会话借走的 stub 类
      * ⇒ 两个会话共用同一 `taskAffinity` ⇒ AMS 折叠进同一个 task。
      */
-    private fun releaseStubIfUnused(stubClass: String?) {
-        if (stubClass.isNullOrBlank() || !::stubRegistry.isInitialized) return
-        val stillUsed = runCatching { SlotStatusProbe.appTasks(context) }
-            .getOrDefault(emptyList())
-            .any { it.topComponent == stubClass }
-        if (stillUsed) return
-        stubRegistry.releaseStub(stubClass)
-        val lease = slotLeases.releaseStub(stubClass)
-        DiagnosticsHolder.stage(
-            "slot",
-            "released stub=$stubClass leaseSlot=${lease?.slot ?: "-"} " +
-                "instance=${lease?.instanceId ?: "-"}",
-        )
-    }
+    private fun releaseStubIfUnused(stubClass: String?) = windowCloser.releaseStubIfUnused(stubClass)
 
     /**
      * 关闭某**实例**的全部 task（逐个清；**不杀进程**）。返回关闭数量。
@@ -1403,20 +1374,6 @@ class VirtualEngine @Inject constructor(
      * 多任务场景：本方法是"关掉该实例的全部窗口"（L1）；要连进程一起停用 [stopApp]。
      */
     @Synchronized
-    fun closeWindowsOfInstance(instanceId: String): Int {
-        if (instanceId.isBlank()) return 0
-        val refs = runCatching { SlotStatusProbe.appTasks(context) }.getOrDefault(emptyList())
-            .filter { it.instanceId == instanceId }
-            .map { it.taskId }
-            .distinct()
-        val closed = refs.count { closeWindow(it) }
-        DiagnosticsHolder.stage(
-            "slot",
-            "close-windows-of-instance instance=$instanceId found=${refs.size} closed=$closed",
-        )
-        return closed
-    }
-
     /**
      * L1 按 slot 关掉它的全部窗口（内部用；`reconcileSlots` 清 STALE 时调）。
      *
@@ -1427,29 +1384,6 @@ class VirtualEngine @Inject constructor(
      * 见 `docs/输出/记录/记录-20261203-槽位与路由缺陷.md` §十一。
      */
     @Synchronized
-    fun closeWindowsOfSlot(slot: Int): Int {
-        val st = slotStatus(force = true).firstOrNull { it.slot == slot }
-        val instanceId = st?.instanceId
-        DiagnosticsHolder.stage(
-            "slot",
-            "close-windows-of-slot-enter slot=$slot state=${st?.state} " +
-                "instance=${instanceId ?: "-"} tasks=${st?.tasks?.size ?: -1}",
-        )
-        if (!instanceId.isNullOrBlank()) {
-            val byInstance = closeWindowsOfInstance(instanceId)
-            DiagnosticsHolder.stage(
-                "slot",
-                "close-windows-of-slot-byInstance slot=$slot instance=$instanceId closed=$byInstance",
-            )
-            if (byInstance > 0) return byInstance
-        }
-        val targets = st?.tasks?.map { it.taskId } ?: return 0
-        DiagnosticsHolder.stage("slot", "close-windows-of-slot-fallback slot=$slot tasks=${targets.size}")
-        val closed = targets.count { closeWindow(it) }
-        DiagnosticsHolder.stage("slot", "close-windows-of-slot-fallback-result slot=$slot closed=$closed")
-        return closed
-    }
-
     /**
      * L2 **用户"清理槽位"**：停掉该槽的实例（清窗口 → 杀进程 → 释放槽位/租约/stub）。
      *
