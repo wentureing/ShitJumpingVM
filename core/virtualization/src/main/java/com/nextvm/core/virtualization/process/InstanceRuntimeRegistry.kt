@@ -5,7 +5,7 @@ package com.nextvm.core.virtualization.process
  *
  * 镜像文档：`docs/代码镜像/core/virtualization/process/InstanceRuntimeRegistry.md`
  */
-class InstanceRuntimeRegistry(private val maxSlots: Int) {
+class InstanceRuntimeRegistry(val maxSlots: Int) {
 
     private val byInstance = LinkedHashMap<String, InstanceRuntime>()
     private val processes = LinkedHashMap<Int, ProcessRuntime>()

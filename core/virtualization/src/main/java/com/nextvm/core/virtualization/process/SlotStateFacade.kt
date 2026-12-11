@@ -100,4 +100,16 @@ class SlotStateFacade(
     /** 该实例的租约（registry 优先、旧租约兜底）；无则 null（取代旧 `slotLeases.byInstance`）。 */
     fun leaseOf(instanceId: String, legacy: List<SlotLease>): SlotLease? =
         leases(legacy).firstOrNull { it.instanceId == instanceId }
+
+    /** 该实例当前所在 slot（取代旧 `processManager.getSlotForInstance`）；未登记返回 -1。 */
+    fun slotOf(instanceId: String): Int = registry.byInstance(instanceId)?.slot ?: -1
+
+    /** 分一个空闲 slot 并登记（取代旧 `processManager.allocateSlot`）；无空闲返回 -1。 */
+    @Synchronized
+    fun allocateSlot(instanceId: String, packageName: String, stub: String? = null): Int {
+        val occupied = registry.occupiedSlots().toSet()
+        val slot = (0 until registry.maxSlots).firstOrNull { it !in occupied } ?: return -1
+        attachState(instanceId, packageName, slot, stub, "allocate")
+        return slot
+    }
 }

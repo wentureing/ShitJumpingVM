@@ -860,7 +860,7 @@ class VirtualEngine @Inject constructor(
                 "slot",
                 "launch-input instance=$instanceId pkg=${app.packageName} " +
                     "jsonSlot=${app.processSlot} " +
-                    "pmSlot=${processManager.getSlotForInstance(instanceId)} " +
+                    "pmSlot=${slotStateFacade.slotOf(instanceId)} " +
                     "leaseSlot=${lease?.slot ?: "-"} " +
                     "candidates=${input.stubCandidates.joinToString(",")} " +
                     "mode=$launchMode forceNew=$forceNewSession",
@@ -1035,7 +1035,7 @@ class VirtualEngine @Inject constructor(
      */
     fun stopApp(instanceId: String): VmResult<Unit> {
         val slot = slotStateFacade.detachState(instanceId, "stop")?.slot
-        val pmSlot = processManager.getSlotForInstance(instanceId)
+        val pmSlot = slotStateFacade.slotOf(instanceId)
         // slot 可能为 null（容器重启后 registry 是空的），用 processManager 兜底 ——
         // 否则 releaseSlot 会被跳过，槽永久占用。
         val effectiveSlot = slot ?: pmSlot.takeIf { it >= 0 }
