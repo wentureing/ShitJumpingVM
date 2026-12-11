@@ -7,7 +7,6 @@ import com.nextvm.core.model.VirtualApp
 import com.nextvm.core.virtualization.process.SlotReconciler
 import com.nextvm.core.virtualization.process.SlotLease
 import com.nextvm.core.virtualization.process.SlotState
-import com.nextvm.core.virtualization.process.SlotLease
 import com.nextvm.core.virtualization.process.SlotStateFacade
 import com.nextvm.core.virtualization.process.SlotStatus
 import com.nextvm.core.virtualization.process.SlotStatusProbe
