@@ -5,7 +5,9 @@ import com.nextvm.core.common.DebugTrace
 import com.nextvm.core.common.diagnostics.DiagnosticsHolder
 import com.nextvm.core.model.VirtualApp
 import com.nextvm.core.virtualization.process.SlotReconciler
+import com.nextvm.core.virtualization.process.SlotLease
 import com.nextvm.core.virtualization.process.SlotState
+import com.nextvm.core.virtualization.process.SlotLease
 import com.nextvm.core.virtualization.process.SlotStateFacade
 import com.nextvm.core.virtualization.process.SlotStatus
 import com.nextvm.core.virtualization.process.SlotStatusProbe
@@ -34,11 +36,11 @@ class SlotStateService(
     fun slotStatus(force: Boolean = false): List<SlotStatus> {
         val now = System.currentTimeMillis()
         if (!force && now - lastSlotStatusAtMs < SLOT_STATUS_TTL_MS) return lastSlotStatus
-        val records = facade.records(emptyList()) { id -> findApp(id)?.packageName }
+        val records = facade.records(emptyList<String>()) { id -> findApp(id)?.packageName }
         val result = runCatching {
             val (procs, tasks) = SlotStatusProbe.snapshot(context)
-            val leases = facade.leases(emptyList())
-            val legacyOnly = facade.legacyOnlyCount(emptyList())
+            val leases = facade.leases(emptyList<SlotLease>())
+            val legacyOnly = facade.legacyOnlyCount(emptyList<SlotLease>())
             DiagnosticsHolder.stage(
                 "slot",
                 "slot-source registry=${facade.registrySize()} legacyOnly=$legacyOnly total=${leases.size}",
@@ -116,10 +118,10 @@ class SlotStateService(
     fun reconcileSlots(): Int {
         val adopted = runCatching { adoptOrphans() }.getOrElse { 0 }
         val plan = runCatching {
-            val records = facade.records(emptyList()) { id -> findApp(id)?.packageName }
+            val records = facade.records(emptyList<String>()) { id -> findApp(id)?.packageName }
             val (procs, tasks) = SlotStatusProbe.snapshot(context)
             SlotReconciler.reconcile(
-                leases = facade.leases(emptyList()),
+                leases = facade.leases(emptyList<SlotLease>()),
                 procs = procs,
                 tasks = tasks,
                 records = records,

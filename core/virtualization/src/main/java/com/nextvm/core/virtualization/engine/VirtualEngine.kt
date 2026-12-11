@@ -818,7 +818,7 @@ class VirtualEngine @Inject constructor(
             // 2. 取会话事实（租约 + 该实例在该 slot 上的真实状态）
             // forceNewSession：故意不传租约 → planner 必走 NEW_SESSION（新 stub → 新 Task），
             // 但也不会释放既有租约（dropLease 需 lease 非空）。
-            val lease = if (forceNewSession) null else slotStateFacade.leaseOf(instanceId, emptyList())
+            val lease = if (forceNewSession) null else slotStateFacade.leaseOf(instanceId, emptyList<SlotLease>())
             val leaseStatus = if (lease != null) {
                 slotStatus().firstOrNull { it.slot == lease.slot && it.instanceId == instanceId }
             } else {
@@ -1449,7 +1449,7 @@ class VirtualEngine @Inject constructor(
      */
     @Synchronized
     fun bringToFront(instanceId: String, taskId: Int = 0): Int {
-        val lease = slotStateFacade.leaseOf(instanceId, emptyList())
+        val lease = slotStateFacade.leaseOf(instanceId, emptyList<SlotLease>())
         if (lease == null) {
             DiagnosticsHolder.stage("slot", "bringToFront no-lease instance=$instanceId")
             return 0
@@ -1629,7 +1629,7 @@ class VirtualEngine @Inject constructor(
         val pmSlots = runCatching { processManager.getAllSlots() }.getOrNull().orEmpty()
         val pmByInstance = pmSlots.filter { !it.assignedInstanceId.isNullOrEmpty() }
             .associate { it.assignedInstanceId to it.slotIndex }
-        val leases = runCatching { slotStateFacade.leases(emptyList()) }.getOrNull().orEmpty()
+        val leases = runCatching { slotStateFacade.leases(emptyList<SlotLease>()) }.getOrNull().orEmpty()
         val leaseByInstance = leases.associateBy { it.instanceId }
         installedAppsRepo.list().forEach { app ->
             val pmSlot = pmByInstance[app.instanceId]
