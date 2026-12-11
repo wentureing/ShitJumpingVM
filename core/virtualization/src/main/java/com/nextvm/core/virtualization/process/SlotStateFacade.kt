@@ -96,4 +96,8 @@ class SlotStateFacade(
 
     /** instanceId → slot 快照（取代旧 `getRunningApps()`）。 */
     fun runningSlots(): Map<String, Int> = registry.snapshot().associate { it.instanceId to it.slot }
+
+    /** 该实例的租约（registry 优先、旧租约兜底）；无则 null（取代旧 `slotLeases.byInstance`）。 */
+    fun leaseOf(instanceId: String, legacy: List<SlotLease>): SlotLease? =
+        leases(legacy).firstOrNull { it.instanceId == instanceId }
 }

@@ -112,4 +112,20 @@ class SlotStateFacadeTest {
         assertEquals("inst-a", facade.instanceInSlot(0))
         assertNull(facade.instanceInSlot(9))
     }
+
+    // ---- P3-1b：租约读切到 registry ----
+
+    @Test
+    fun `R14 leaseOf registry 优先 旧租约兜底`() {
+        facade.attachState("inst-a", "mark.via", 0, "P0\$Standard00", "launch")
+        val legacy = listOf(
+            SlotLease(3, "inst-a", "P3\$Standard00", 100L), // 旧 slot=3，应被 registry 的 0 覆盖
+            SlotLease(5, "inst-b", "P5\$Standard00", 200L), // registry 没有 ⇒ 兜底返回
+        )
+
+        assertEquals(0, facade.leaseOf("inst-a", legacy)?.slot)
+        assertEquals("P0\$Standard00", facade.leaseOf("inst-a", legacy)?.stubClassName)
+        assertEquals(5, facade.leaseOf("inst-b", legacy)?.slot)
+        assertNull(facade.leaseOf("inst-x", legacy))
+    }
 }

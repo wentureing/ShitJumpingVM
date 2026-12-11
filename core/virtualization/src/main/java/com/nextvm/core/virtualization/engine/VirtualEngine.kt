@@ -821,7 +821,7 @@ class VirtualEngine @Inject constructor(
             // 2. 取会话事实（租约 + 该实例在该 slot 上的真实状态）
             // forceNewSession：故意不传租约 → planner 必走 NEW_SESSION（新 stub → 新 Task），
             // 但也不会释放既有租约（dropLease 需 lease 非空）。
-            val lease = if (forceNewSession) null else slotLeases.byInstance(instanceId)
+            val lease = if (forceNewSession) null else slotStateFacade.leaseOf(instanceId, slotLeases.all())
             val leaseStatus = if (lease != null) {
                 slotStatus().firstOrNull { it.slot == lease.slot && it.instanceId == instanceId }
             } else {
@@ -1445,7 +1445,7 @@ class VirtualEngine @Inject constructor(
      */
     @Synchronized
     fun bringToFront(instanceId: String, taskId: Int = 0): Int {
-        val lease = slotLeases.byInstance(instanceId)
+        val lease = slotStateFacade.leaseOf(instanceId, slotLeases.all())
         if (lease == null) {
             DiagnosticsHolder.stage("slot", "bringToFront no-lease instance=$instanceId")
             return 0
