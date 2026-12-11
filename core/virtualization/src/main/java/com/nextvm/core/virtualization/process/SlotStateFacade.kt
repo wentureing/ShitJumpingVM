@@ -28,7 +28,7 @@ class SlotStateFacade(
         val claimed = stub?.let { registry.claimStub(instanceId, listOf(it)) }
         onEvent(
             "state-attach src=$source instance=$instanceId slot=${runtime.slot} " +
-                "stub=${stub ?: "-"} claimed=${claimed ?: "CONFLICT"}",
+                "stub=${stub ?: "-"} claimed=${if (stub == null) "-" else claimed ?: "CONFLICT"}",
         )
         return runtime
     }
