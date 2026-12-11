@@ -22,7 +22,6 @@ class SlotStateService(
     private val slotLeases: SlotLeaseRegistry,
     private val processManagerProvider: () -> VirtualProcessManager?,
     private val stubRegistryProvider: () -> StubRegistry?,
-    private val runningApps: MutableMap<String, Int>,
     private val findApp: (String) -> VirtualApp?,
     private val updateAppState: (String, (VirtualApp) -> VirtualApp) -> Unit,
     private val closeWindowsOfSlot: (Int) -> Int,
@@ -37,7 +36,7 @@ class SlotStateService(
     fun slotStatus(force: Boolean = false): List<SlotStatus> {
         val now = System.currentTimeMillis()
         if (!force && now - lastSlotStatusAtMs < SLOT_STATUS_TTL_MS) return lastSlotStatus
-        val records = facade.records(runningApps.keys) { id -> findApp(id)?.packageName }
+        val records = facade.records(emptyList()) { id -> findApp(id)?.packageName }
         val result = runCatching {
             val (procs, tasks) = SlotStatusProbe.snapshot(context)
             val leases = facade.leases(slotLeases.all())
@@ -101,7 +100,6 @@ class SlotStateService(
             }
             slotLeases.acquire(st.slot, instanceId, stub)
             runCatching { stubRegistryProvider()?.markInUse(stub) }
-            runningApps[instanceId] = st.slot
             updateAppState(instanceId) { it.copy(isRunning = true) }
             facade.attachState(
                 instanceId,
@@ -121,7 +119,7 @@ class SlotStateService(
     fun reconcileSlots(): Int {
         val adopted = runCatching { adoptOrphans() }.getOrElse { 0 }
         val plan = runCatching {
-            val records = facade.records(runningApps.keys) { id -> findApp(id)?.packageName }
+            val records = facade.records(emptyList()) { id -> findApp(id)?.packageName }
             val (procs, tasks) = SlotStatusProbe.snapshot(context)
             SlotReconciler.reconcile(
                 leases = facade.leases(slotLeases.all()),
@@ -139,14 +137,13 @@ class SlotStateService(
         }
         for (lease in plan.releaseLeases) {
             slotLeases.release(lease.instanceId)
-            runningApps.remove(lease.instanceId)
             facade.detachState(lease.instanceId, "reclaim")
             updateAppState(lease.instanceId) { it.copy(isRunning = false) }
         }
         for (slot in plan.releaseStubsForSlots) {
             val closed = closedBySlot[slot] ?: 0
             DiagnosticsHolder.stage("slot", "reconcile cleanup-slot slot=$slot closedTasks=$closed")
-            if (stubRegistryProvider() == null || runningApps.values.any { it == slot }) continue
+            if (stubRegistryProvider() == null || facade.hasInstanceInSlot(slot)) continue
             stubRegistryProvider()?.releaseAllStubsForSlot(slot)
             processManagerProvider()?.releaseSlot(slot)
             DiagnosticsHolder.stage(

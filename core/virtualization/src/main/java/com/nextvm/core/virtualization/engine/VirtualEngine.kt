@@ -197,7 +197,6 @@ class VirtualEngine @Inject constructor(
     }
 
     // Running apps: instanceId -> process slot
-    private val runningApps = mutableMapOf<String, Int>()
 
     // 会话租约：instanceId -> slot/stub（Step 0a 只登记不使用；Step 2 起接管复用）
     private val slotLeases = SlotLeaseRegistry()
@@ -220,7 +219,6 @@ class VirtualEngine @Inject constructor(
             slotLeases = slotLeases,
             processManagerProvider = { if (::processManager.isInitialized) processManager else null },
             stubRegistryProvider = { if (::stubRegistry.isInitialized) stubRegistry else null },
-            runningApps = runningApps,
             findApp = { id -> findApp(id) },
             updateAppState = { id, f -> updateAppState(id, f) },
             closeWindowsOfSlot = { slot -> windowCloser.closeWindowsOfSlot(slot) },
@@ -900,7 +898,6 @@ class VirtualEngine @Inject constructor(
                         "slot",
                         "reuse bringToFront instance=$instanceId slot=${plan.slot} task=$taskId",
                     )
-                    runningApps[instanceId] = app.processSlot
                     updateAppState(instanceId) {
                         it.copy(isRunning = true, lastLaunchedAt = System.currentTimeMillis())
                     }
@@ -975,7 +972,6 @@ class VirtualEngine @Inject constructor(
             )
 
             // 8. Register in running apps
-            runningApps[instanceId] = app.processSlot
             slotStateFacade.attachState(instanceId, app.packageName, app.processSlot, stubClass, "launch")
 
             // 8.3: Activate external storage hooks for this instance.
@@ -1026,10 +1022,9 @@ class VirtualEngine @Inject constructor(
      * Stop a running virtual app.
      */
     fun stopApp(instanceId: String): VmResult<Unit> {
-        val slot = runningApps.remove(instanceId)
-        slotStateFacade.detachState(instanceId, "stop")
+        val slot = slotStateFacade.detachState(instanceId, "stop")?.slot
         val pmSlot = processManager.getSlotForInstance(instanceId)
-        // slot 可能为 null（容器重启后 runningApps 是空的），用 processManager 兜底 ——
+        // slot 可能为 null（容器重启后 registry 是空的），用 processManager 兜底 ——
         // 否则 releaseSlot 会被跳过，槽永久占用。
         val effectiveSlot = slot ?: pmSlot.takeIf { it >= 0 }
         DiagnosticsHolder.stage(
@@ -1071,7 +1066,7 @@ class VirtualEngine @Inject constructor(
             updateAppState(instanceId) { it.copy(isRunning = false) }
             Timber.tag(TAG).i("Stopped app: $instanceId")
         } else if (effectiveSlot != null) {
-            // 容器重启后 runningApps 为空，但 processManager 里该实例仍占着槽 ——
+            // 容器重启后 registry 为空，但 processManager 里该实例仍占着槽 ——
             // 这条分支专门释放它，否则槽只增不减（10 个用完就再也起不来）。
             processManager.releaseSlot(effectiveSlot)
             DiagnosticsHolder.stage(
@@ -1091,10 +1086,10 @@ class VirtualEngine @Inject constructor(
         // 守卫 1：同 slot 还有别的实例在跑就不归还（L2 未修时两实例共用 slot）。
         // 守卫 2：容器重启后 stubRegistry 可能尚未初始化。
         slotLeases.release(instanceId)
-        // 用 effectiveSlot（含"runningApps 无记录但 processManager 仍占槽"的兜底），
+        // 用 effectiveSlot（含"registry 无记录但 processManager 仍占槽"的兜底），
         // 否则重启后 STOP 不会归还 stub ⇒ 每 slot 5 次启动的限制会被提前耗尽。
         if (effectiveSlot != null && ::stubRegistry.isInitialized &&
-            runningApps.values.none { it == effectiveSlot }
+            !slotStateFacade.hasInstanceInSlot(effectiveSlot)
         ) {
             stubRegistry.releaseAllStubsForSlot(effectiveSlot)
             // 三条通道：checks.log（结构化，探针读）/ debug-trace.log（Timber）/ logcat（兜底）
@@ -1167,11 +1162,11 @@ class VirtualEngine @Inject constructor(
             // 一条指向已删实例的租约（会变成 STALE 噪音）。
             // stub 本身按槽整批归还（同一 slot 无其它实例时才还）。
             slotLeases.release(instanceId)
-            runningApps.remove(instanceId)
+            slotStateFacade.detachState(instanceId, "uninstall")
             slotStateFacade.detachState(instanceId, "uninstall")
             if (::stubRegistry.isInitialized &&
                 app.processSlot >= 0 &&
-                runningApps.values.none { it == app.processSlot }
+                !slotStateFacade.hasInstanceInSlot(app.processSlot)
             ) {
                 stubRegistry.releaseAllStubsForSlot(app.processSlot)
             }
@@ -1248,7 +1243,7 @@ class VirtualEngine @Inject constructor(
      * Expose the currently running virtual apps.
      * Used by ActivityThreadHook to identify which instance is active.
      */
-    fun getRunningApps(): Map<String, Int> = runningApps.toMap()
+    fun getRunningApps(): Map<String, Int> = slotStateFacade.runningSlots()
 
     /**
      * 只读：当前各 process slot 的真实状态（不回收、不归还、不启动任何东西）。
@@ -1485,7 +1480,7 @@ class VirtualEngine @Inject constructor(
             return
         }
 
-        val isRunning = runningApps.containsKey(instanceId)
+        val isRunning = slotStateFacade.isAttached(instanceId)
 
         if (isRunning) {
             // App is running — deliver directly via broadcast within the virtual process
@@ -1609,7 +1604,7 @@ class VirtualEngine @Inject constructor(
      * Get the instance ID for a running app by process slot.
      */
     fun getInstanceIdForSlot(slot: Int): String? =
-        runningApps.entries.find { it.value == slot }?.key
+        slotStateFacade.instanceInSlot(slot)
 
     /**
      * Convenience: get list of installed apps (snapshot).

@@ -84,4 +84,16 @@ class SlotStateFacade(
 
     /** registry 内实例数（打点用）。 */
     fun registrySize(): Int = registry.snapshot().size
+
+    /** 该实例是否已登记（取代旧 `runningApps.containsKey`）。 */
+    fun isAttached(instanceId: String): Boolean = registry.byInstance(instanceId) != null
+
+    /** 该 slot 上是否还有已登记的实例（取代旧 `runningApps.values.any { it == slot }`）。 */
+    fun hasInstanceInSlot(slot: Int): Boolean = registry.snapshot().any { it.slot == slot }
+
+    /** 该 slot 上的实例 id（多实例时返回第一个；取代旧 `runningApps.entries.find`）。 */
+    fun instanceInSlot(slot: Int): String? = registry.snapshot().firstOrNull { it.slot == slot }?.instanceId
+
+    /** instanceId → slot 快照（取代旧 `getRunningApps()`）。 */
+    fun runningSlots(): Map<String, Int> = registry.snapshot().associate { it.instanceId to it.slot }
 }

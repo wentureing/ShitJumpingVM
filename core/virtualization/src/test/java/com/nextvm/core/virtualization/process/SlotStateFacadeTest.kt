@@ -78,4 +78,38 @@ class SlotStateFacadeTest {
         assertNull(registry.byInstance("inst-b"))
         assertEquals(0, registry.byInstance("inst-a")?.slot)
     }
+
+    // ---- P3-1：registry 取代 runningApps 后新增的查询（R11–R13） ----
+
+    @Test
+    fun `R11 isAttached 与 runningSlots 反映同一份事实`() {
+        facade.attachState("inst-a", "mark.via", 0, null, "launch")
+        facade.attachState("inst-b", "com.sandbox.probe", 3, null, "launch")
+
+        assertTrue(facade.isAttached("inst-a"))
+        assertTrue(!facade.isAttached("inst-x"))
+        assertEquals(mapOf("inst-a" to 0, "inst-b" to 3), facade.runningSlots())
+
+        facade.detachState("inst-a", "stop")
+        assertTrue(!facade.isAttached("inst-a"))
+        assertEquals(mapOf("inst-b" to 3), facade.runningSlots())
+    }
+
+    @Test
+    fun `R12 hasInstanceInSlot 是 stub 归还的守卫判据`() {
+        facade.attachState("inst-b", "com.sandbox.probe", 3, null, "launch")
+
+        assertTrue(facade.hasInstanceInSlot(3))
+        assertTrue(!facade.hasInstanceInSlot(0)) // 旧 runningApps.values.none { it == slot }
+
+        facade.detachState("inst-b", "stop")
+        assertTrue(!facade.hasInstanceInSlot(3))
+    }
+
+    @Test
+    fun `R13 instanceInSlot 反查（多实例同 slot 时返回第一个）`() {
+        facade.attachState("inst-a", "mark.via", 0, null, "launch")
+        assertEquals("inst-a", facade.instanceInSlot(0))
+        assertNull(facade.instanceInSlot(9))
+    }
 }
