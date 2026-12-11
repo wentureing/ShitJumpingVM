@@ -916,10 +916,22 @@ class VirtualEngine @Inject constructor(
                 )
             }
 
-            val stubClass = plan.stubClass ?: return failNoStub()
+            var stubClass = plan.stubClass ?: return failNoStub()
             if (plan.registerLease) {
-                // 先标记占用 + 登记租约再启动：进程起来了但租约缺失会变成 ORPHAN（只能人工清理）
-                stubRegistry.markInUse(stubClass)
+                // P3-2：领取必须是原子的。原 `candidatesFor` + `markInUse` 两步之间
+                // 另一个 LAUNCH 可能选到同一候选 ⇒ 两个实例共用 stub ⇒ 同 taskAffinity 折叠。
+                if (!stubRegistry.claim(stubClass)) {
+                    // 极罕见（并发抢同一 stub）：换一个空闲候选重试一次，仍无则失败
+                    val retry = stubRegistry.candidatesFor(app.processSlot, launchMode).firstOrNull()
+                        ?: return failNoStub()
+                    if (!stubRegistry.claim(retry)) return failNoStub()
+                    DiagnosticsHolder.stage(
+                        "slot",
+                        "stub-claim-retry instance=$instanceId wanted=$stubClass got=$retry",
+                    )
+                    stubClass = retry
+                }
+                // 先登记租约再启动：进程起来了但租约缺失会变成 ORPHAN（只能人工清理）
                 slotLeases.acquire(app.processSlot, instanceId, stubClass)
                 DiagnosticsHolder.stage(
                     "slot",

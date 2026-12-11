@@ -73,6 +73,15 @@ class StubRegistry {
         inUseStubs.add(stubClassName)
     }
 
+    /**
+     * 原子领取：返回 true = 本次抢到；false = 已被别的会话占用（P3-2）。
+     *
+     * 与 [markInUse] 的区别：`add` 的返回值才是"是否第一次加入"，
+     * 所以并发下只有一个调用者能拿到 true（`markInUse` 无返回值，丢掉了这个信息）。
+     */
+    @Synchronized
+    fun claim(stubClassName: String): Boolean = inUseStubs.add(stubClassName)
+
     private fun poolFor(mapping: StubMapping, launchMode: String): List<String> = when (launchMode) {
         "singleTop" -> mapping.stubActivitySingleTop
         "singleTask" -> mapping.stubActivitySingleTask

@@ -201,4 +201,27 @@ class StubRegistryTest {
         all.forEach { registry.markInUse(it) }
         assertTrue(registry.candidatesFor(0, "standard").isEmpty())
     }
+
+    @Test
+    fun `G7 claim 原子领取 只有第一次为 true（P3-2）`() {
+        val stub = registry.candidatesFor(0, "standard").first()
+
+        assertTrue("第一次领取应成功", registry.claim(stub))
+        assertFalse("同一 stub 第二次领取必须失败", registry.claim(stub))
+        // 与 markInUse 的兼容：markInUse 后 claim 仍为 false
+        val other = registry.candidatesFor(0, "standard").first()
+        registry.markInUse(other)
+        assertFalse(registry.claim(other))
+    }
+
+    @Test
+    fun `G8 claim 失败后可换候选（launchApp 的重试路径）`() {
+        val first = registry.candidatesFor(0, "standard").first()
+        assertTrue(registry.claim(first))
+
+        val retry = registry.candidatesFor(0, "standard").firstOrNull()
+        assertNotNull("应还有别的候选", retry)
+        assertNotEquals(first, retry)
+        assertTrue(registry.claim(retry!!))
+    }
 }
