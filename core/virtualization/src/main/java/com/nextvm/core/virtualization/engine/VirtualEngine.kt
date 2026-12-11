@@ -900,15 +900,17 @@ class VirtualEngine @Inject constructor(
             }
 
             // 4. Build the swapped intent
-            val intent = Intent().apply {
-                setClassName(context.packageName, stubClass)
-                putExtra(VirtualIntentExtras.TARGET_PACKAGE, app.packageName)
-                putExtra(VirtualIntentExtras.TARGET_ACTIVITY, mainActivity)
-                putExtra(VirtualIntentExtras.INSTANCE_ID, app.instanceId)
-                putExtra(VirtualIntentExtras.APK_PATH, app.apkPath)
-                putExtra(VirtualIntentExtras.PROCESS_SLOT, app.processSlot)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
+            val intent = LaunchIntentBuilder.build(
+                context.packageName,
+                LaunchIntentSpec(
+                    targetPackage = app.packageName,
+                    targetActivity = mainActivity,
+                    instanceId = app.instanceId,
+                    apkPath = app.apkPath,
+                    processSlot = app.processSlot,
+                    stubClass = stubClass,
+                ),
+            )
 
             // 5. Create ClassLoader for guest app (if not cached)
             if (!classLoaders.containsKey(instanceId)) {
