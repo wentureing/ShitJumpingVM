@@ -682,7 +682,7 @@ class VirtualEngine @Inject constructor(
             sandboxManager.createAppDataDir(instanceId, packageName)
 
             // 6. Assign process slot
-            val slot = processManager.allocateSlot(instanceId)
+            val slot = slotStateFacade.allocateSlot(instanceId, packageName)
             if (slot < 0) {
                 return VmResult.Error("No free process slots available (max: ${VirtualConstants.MAX_PROCESS_SLOTS})")
             }
@@ -1885,7 +1885,7 @@ class VirtualEngine @Inject constructor(
                     // 而 `VirtualApp.processSlot` 是安装时写进 JSON 的旧值。两者不一致时，
                     // 后续 `LaunchInput.slot` / `stubCandidates` 都会指向错误的 stub 池。
                     // 见 docs/计划/计划-第二阶段-槽位缺陷与代理拆分.md §七
-                    val allocated = processManager.allocateSlot(appWithIcon.instanceId)
+                    val allocated = slotStateFacade.allocateSlot(appWithIcon.instanceId, appWithIcon.packageName)
                     if (allocated != appWithIcon.processSlot) {
                         val msg = "slot-mismatch instance=${appWithIcon.instanceId} " +
                             "jsonSlot=${appWithIcon.processSlot} allocated=$allocated"

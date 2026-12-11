@@ -29,6 +29,9 @@ class VirtualProcessManager(
     }
 
     /**
+     * @deprecated P4 起槽位分配由 `SlotStateFacade.allocateSlot` 承担（registry 是唯一真相）；
+     * 本类只保留 pid 映射（`setSlotPid`/`getSlotForPid`）与诊断。**新代码不要调用**。
+     *
      * Allocate a free process slot for an app instance.
      *
      * @param instanceId The app instance to assign
