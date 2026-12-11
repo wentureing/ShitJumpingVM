@@ -2,6 +2,7 @@ package com.nextvm.core.virtualization.process
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -26,7 +27,9 @@ class ProcessLauncherTest {
             val existing = handles[request.instanceId]
             if (existing != null && !request.forceNewSession) return existing
             val slot = registry.attach(request.instanceId, request.packageName, 0).slot
-            val handle = LaunchHandle(request.instanceId, slot, "P${slot}\$Standard00")
+            // forceNewSession 模拟"借新 stub、开新窗口"：stub 名不同 ⇒ 句柄不同
+            val stubIndex = if (request.forceNewSession) 1 else 0
+            val handle = LaunchHandle(request.instanceId, slot, "P${slot}\$Standard0$stubIndex")
             handles[request.instanceId] = handle
             return handle
         }
@@ -72,7 +75,9 @@ class ProcessLauncherTest {
         val second = launcher.start(LaunchRequest("inst-a", "mark.via", forceNewSession = true))
 
         assertNotNull(second)
-        assertFalse(first == second)
+        // 新会话借新 stub ⇒ 句柄不同（data class 的 equals 比较字段，stubClass 必须不同）
+        assertNotEquals(first, second)
+        assertNotEquals(first?.stubClass, second?.stubClass)
     }
 
     @Test
