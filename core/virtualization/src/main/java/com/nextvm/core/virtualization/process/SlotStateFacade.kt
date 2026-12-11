@@ -1,0 +1,87 @@
+package com.nextvm.core.virtualization.process
+
+/**
+ * 未接线（P1 契约层，Phase 3 接入）。
+ *
+ * 实例状态读写的唯一收口：attach/detach 策略、registry 与旧租约的合并、按 slot 注销。
+ * 镜像文档：`docs/代码镜像/core/virtualization/process/SlotStateFacade.md`
+ */
+class SlotStateFacade(
+    private val registry: InstanceRuntimeRegistry,
+    private val onEvent: (String) -> Unit = {},
+) {
+
+    /** 登记实例：幂等；slot 与既有记录不同时先 detach 再重建（自愈）。 */
+    fun attachState(
+        instanceId: String,
+        packageName: String,
+        slot: Int,
+        stub: String?,
+        source: String,
+    ): InstanceRuntime {
+        var runtime = registry.attach(instanceId, packageName, slot)
+        if (runtime.slot != slot) {
+            registry.detach(instanceId)
+            runtime = registry.attach(instanceId, packageName, slot)
+            onEvent("state-reattach src=$source instance=$instanceId slot=$slot")
+        }
+        val claimed = stub?.let { registry.claimStub(instanceId, listOf(it)) }
+        onEvent(
+            "state-attach src=$source instance=$instanceId slot=${runtime.slot} " +
+                "stub=${stub ?: "-"} claimed=${claimed ?: "CONFLICT"}",
+        )
+        return runtime
+    }
+
+    /** 注销实例（幂等）；返回被注销的记录（null = 本来就没有）。 */
+    fun detachState(instanceId: String, source: String): InstanceRuntime? {
+        val was = registry.detach(instanceId)
+        onEvent("state-detach src=$source instance=$instanceId was=${was?.slot ?: "-"}")
+        return was
+    }
+
+    /**
+     * 租约视图：**registry 优先 + 旧租约兜底合并**（去重按 instanceId）。
+     *
+     * 不直接替换旧租约：registry 只覆盖本次 attach 过的实例，旧租约里可能还有
+     * 没被 registry 覆盖的（如 `dropLease` 之后重建、或未来其它 acquire 路径）。
+     */
+    fun leases(legacy: List<SlotLease>): List<SlotLease> {
+        val fromRegistry = registry.snapshot().map { rt ->
+            SlotLease(
+                slot = rt.slot,
+                instanceId = rt.instanceId,
+                stubClassName = rt.stubs.firstOrNull() ?: "",
+                acquiredAtMs = rt.attachedAtMs,
+                taskId = rt.taskId,
+            )
+        }
+        val covered = fromRegistry.mapTo(HashSet()) { it.instanceId }
+        return fromRegistry + legacy.filter { it.instanceId !in covered }
+    }
+
+    /** registry 里没有、只存在于旧租约的实例数（判读"覆盖不全"）。 */
+    fun legacyOnlyCount(legacy: List<SlotLease>): Int =
+        legacy.count { registry.byInstance(it.instanceId) == null }
+
+    /** 实例记录：registry ∪ [extraIds]，包名由调用方提供（门面不持有 installedApps）。 */
+    fun records(
+        extraIds: Collection<String> = emptyList(),
+        packageNameOf: (String) -> String?,
+    ): List<RecordSnapshot> {
+        val ids = LinkedHashSet<String>()
+        ids += registry.snapshot().map { it.instanceId }
+        ids += extraIds
+        return ids.mapNotNull { id -> packageNameOf(id)?.let { RecordSnapshot(id, it) } }
+    }
+
+    /** 注销挂在某 slot 上的全部实例（`closeSlot` 兜底用）；返回注销数。 */
+    fun detachSlot(slot: Int): Int {
+        val targets = registry.snapshot().filter { it.slot == slot }
+        targets.forEach { detachState(it.instanceId, "close-slot-fallback") }
+        return targets.size
+    }
+
+    /** registry 内实例数（打点用）。 */
+    fun registrySize(): Int = registry.snapshot().size
+}
