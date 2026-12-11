@@ -932,7 +932,7 @@ class VirtualEngine @Inject constructor(
                     "slot",
                     "stub-lease acquired instance=$instanceId slot=${app.processSlot} " +
                         "stub=$stubClass owned=" + slotStateFacade.stubsOf(instanceId)
-                        .joinToString(",") { it.stubClassName },
+                        .joinToString(","),
                 )
             }
 
