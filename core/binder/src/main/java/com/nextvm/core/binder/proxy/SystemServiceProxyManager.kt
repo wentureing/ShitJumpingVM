@@ -1326,9 +1326,6 @@ internal class NotificationManagerProxyHandler(
         }
     }
 
-    private fun invokeOriginal(method: Method, args: Array<out Any>?): Any? {
-        return if (args != null) method.invoke(original, *args) else method.invoke(original)
-    }
 }
 
 /**
@@ -1358,23 +1355,23 @@ internal class LocationManagerProxyHandler(
                 "getLastLocation" -> handleGetLastLocation(method, args, isVirtual)
                 "getLastKnownLocation" -> handleGetLastLocation(method, args, isVirtual)
                 "requestLocationUpdates" -> handleRequestLocationUpdates(method, args, isVirtual)
-                "removeUpdates" -> invokeOriginal(method, args)
+                "removeUpdates" -> invokeOriginalOf(original, method, args)
                 "getProviders" -> handleGetProviders(method, args, isVirtual)
                 "getAllProviders" -> handleGetProviders(method, args, isVirtual)
                 "isProviderEnabled",
                 "isProviderEnabledForUser" -> handleIsProviderEnabled(method, args, isVirtual)
                 "getBestProvider" -> handleGetBestProvider(method, args, isVirtual)
-                "getGnssYearOfHardware" -> if (isVirtual) 2024 else invokeOriginal(method, args)
-                else -> invokeOriginal(method, args)
+                "getGnssYearOfHardware" -> if (isVirtual) 2024 else invokeOriginalOf(original, method, args)
+                else -> invokeOriginalOf(original, method, args)
             }
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Error in ${method.name}")
-            try { invokeOriginal(method, args) } catch (_: Exception) { null }
+            try { invokeOriginalOf(original, method, args) } catch (_: Exception) { null }
         }
     }
 
     private fun handleGetLastLocation(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
 
         val spoofedLoc = manager.getSpoofedLocationForPid(android.os.Process.myPid())
         if (spoofedLoc != null) {
@@ -1383,11 +1380,11 @@ internal class LocationManagerProxyHandler(
             return location
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleRequestLocationUpdates(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
 
         // If we have spoofed location, intercept and provide mock updates
         val spoofedLoc = manager.getSpoofedLocationForPid(android.os.Process.myPid())
@@ -1396,23 +1393,23 @@ internal class LocationManagerProxyHandler(
             // Still register with real system to avoid ANR, but listener will get our mock data
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleGetProviders(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
         // Return standard providers
         return listOf("gps", "network", "passive")
     }
 
     private fun handleIsProviderEnabled(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
         // Report all providers enabled for virtual apps
         return true
     }
 
     private fun handleGetBestProvider(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
         return "gps"
     }
 
@@ -1437,9 +1434,6 @@ internal class LocationManagerProxyHandler(
         return location
     }
 
-    private fun invokeOriginal(method: Method, args: Array<out Any>?): Any? {
-        return if (args != null) method.invoke(original, *args) else method.invoke(original)
-    }
 }
 
 /**
@@ -1495,8 +1489,8 @@ internal class TelephonyManagerProxyHandler(
                 "getDataNetworkType",
                 "getDataNetworkTypeForSubscriber",
                 "getNetworkTypeForSubscriber" -> handleGetNetworkType(method, args, isVirtual)
-                "getPhoneType" -> if (isVirtual) 1 /* GSM */ else invokeOriginal(method, args)
-                else -> invokeOriginal(method, args)
+                "getPhoneType" -> if (isVirtual) 1 /* GSM */ else invokeOriginalOf(original, method, args)
+                else -> invokeOriginalOf(original, method, args)
             }
         } catch (e: SecurityException) {
             // UID/package security mismatch — return safe defaults for virtual calls
@@ -1518,19 +1512,19 @@ internal class TelephonyManagerProxyHandler(
     }
 
     private fun handleGetDeviceId(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
         val profile = manager.getDeviceProfileForPid(android.os.Process.myPid())
-        return profile?.imei?.ifEmpty { generateFakeImei() } ?: invokeOriginal(method, args)
+        return profile?.imei?.ifEmpty { generateFakeImei() } ?: invokeOriginalOf(original, method, args)
     }
 
     private fun handleGetImei(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
         val profile = manager.getDeviceProfileForPid(android.os.Process.myPid())
-        return profile?.imei?.ifEmpty { generateFakeImei() } ?: invokeOriginal(method, args)
+        return profile?.imei?.ifEmpty { generateFakeImei() } ?: invokeOriginalOf(original, method, args)
     }
 
     private fun handleGetSubscriberId(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
         val profile = manager.getDeviceProfileForPid(android.os.Process.myPid())
         val mcc = profile?.mcc ?: "310"
         val mnc = profile?.mnc ?: "260"
@@ -1538,7 +1532,7 @@ internal class TelephonyManagerProxyHandler(
     }
 
     private fun handleGetLineNumber(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
         val profile = manager.getDeviceProfileForPid(android.os.Process.myPid())
         return if (profile?.carrierName?.isNotEmpty() == true) {
             "+1${generateConsistentDigits(profile.serial, 10)}"
@@ -1548,37 +1542,37 @@ internal class TelephonyManagerProxyHandler(
     }
 
     private fun handleGetSimOperator(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
         val profile = manager.getDeviceProfileForPid(android.os.Process.myPid())
-        return profile?.carrierName?.ifEmpty { null } ?: invokeOriginal(method, args)
+        return profile?.carrierName?.ifEmpty { null } ?: invokeOriginalOf(original, method, args)
     }
 
     private fun handleGetNetworkOperator(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
         val profile = manager.getDeviceProfileForPid(android.os.Process.myPid())
-        return profile?.carrierName?.ifEmpty { null } ?: invokeOriginal(method, args)
+        return profile?.carrierName?.ifEmpty { null } ?: invokeOriginalOf(original, method, args)
     }
 
     private fun handleGetSimSerial(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
         val profile = manager.getDeviceProfileForPid(android.os.Process.myPid())
         return generateConsistentDigits(profile?.serial ?: "simserial", 20)
     }
 
     private fun handleGetSimState(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
         // SIM_STATE_READY = 5
         return 5
     }
 
     private fun handleGetMeid(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
         val profile = manager.getDeviceProfileForPid(android.os.Process.myPid())
         return generateConsistentDigits(profile?.serial ?: "meid", 14)
     }
 
     private fun handleGetNetworkType(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
         // NETWORK_TYPE_LTE = 13
         return 13
     }
@@ -1616,9 +1610,6 @@ internal class TelephonyManagerProxyHandler(
         return ((10 - (sum % 10)) % 10 + '0'.code).toChar()
     }
 
-    private fun invokeOriginal(method: Method, args: Array<out Any>?): Any? {
-        return if (args != null) method.invoke(original, *args) else method.invoke(original)
-    }
 }
 
 /**
@@ -1665,18 +1656,18 @@ internal class ConnectivityManagerProxyHandler(
                 "getAllNetworkInfo" -> handleGetAllNetworkInfo(method, args, isVirtual)
                 "isActiveNetworkMetered" -> handleIsMetered(method, args, isVirtual)
                 "registerNetworkCallback" -> handleRegisterCallback(method, args, isVirtual)
-                "unregisterNetworkCallback" -> invokeOriginal(method, args)
+                "unregisterNetworkCallback" -> invokeOriginalOf(original, method, args)
                 "getNetworkInfo" -> handleGetNetworkInfo(method, args, isVirtual)
-                else -> invokeOriginal(method, args)
+                else -> invokeOriginalOf(original, method, args)
             }
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Error in ${method.name}")
-            try { invokeOriginal(method, args) } catch (_: Exception) { null }
+            try { invokeOriginalOf(original, method, args) } catch (_: Exception) { null }
         }
     }
 
     private fun handleGetActiveNetworkInfo(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
 
         val policy = manager.getNetworkPolicyForPid(android.os.Process.myPid())
         if (policy == NetworkPolicy.OFFLINE) {
@@ -1684,49 +1675,49 @@ internal class ConnectivityManagerProxyHandler(
             return null
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleGetActiveNetwork(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
 
         val policy = manager.getNetworkPolicyForPid(android.os.Process.myPid())
         if (policy == NetworkPolicy.OFFLINE) {
             return null
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleGetNetworkCapabilities(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
 
         val policy = manager.getNetworkPolicyForPid(android.os.Process.myPid())
         if (policy == NetworkPolicy.OFFLINE) {
             return null
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleGetAllNetworkInfo(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
 
         val policy = manager.getNetworkPolicyForPid(android.os.Process.myPid())
         if (policy == NetworkPolicy.OFFLINE) {
             return emptyArray<Any>()
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleIsMetered(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
-        return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleRegisterCallback(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
 
         val policy = manager.getNetworkPolicyForPid(android.os.Process.myPid())
         if (policy == NetworkPolicy.OFFLINE) {
@@ -1734,23 +1725,20 @@ internal class ConnectivityManagerProxyHandler(
             return null
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleGetNetworkInfo(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
 
         val policy = manager.getNetworkPolicyForPid(android.os.Process.myPid())
         if (policy == NetworkPolicy.OFFLINE) {
             return null
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
-    private fun invokeOriginal(method: Method, args: Array<out Any>?): Any? {
-        return if (args != null) method.invoke(original, *args) else method.invoke(original)
-    }
 }
 
 /**
@@ -1787,16 +1775,16 @@ internal class AlarmManagerProxyHandler(
                 "setExactAndAllowWhileIdle" -> handleSetAlarm(method, args, isVirtual)
                 "cancel" -> handleCancelAlarm(method, args, isVirtual)
                 "getNextAlarmClock" -> handleGetNextAlarm(method, args, isVirtual)
-                else -> invokeOriginal(method, args)
+                else -> invokeOriginalOf(original, method, args)
             }
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Error in ${method.name}")
-            try { invokeOriginal(method, args) } catch (_: Exception) { null }
+            try { invokeOriginalOf(original, method, args) } catch (_: Exception) { null }
         }
     }
 
     private fun handleSetAlarm(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual || args == null) return invokeOriginal(method, args)
+        if (!isVirtual || args == null) return invokeOriginalOf(original, method, args)
 
         val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
@@ -1808,11 +1796,11 @@ internal class AlarmManagerProxyHandler(
             Timber.tag(TAG).d("Virtual alarm set for instance: $instanceId")
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleCancelAlarm(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual || args == null) return invokeOriginal(method, args)
+        if (!isVirtual || args == null) return invokeOriginalOf(original, method, args)
 
         val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
@@ -1823,12 +1811,12 @@ internal class AlarmManagerProxyHandler(
             Timber.tag(TAG).d("Virtual alarm cancelled for instance: $instanceId")
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleGetNextAlarm(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
-        return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     /**
@@ -1839,9 +1827,6 @@ internal class AlarmManagerProxyHandler(
         Timber.tag(TAG).d("All alarms cancelled for instance: $instanceId")
     }
 
-    private fun invokeOriginal(method: Method, args: Array<out Any>?): Any? {
-        return if (args != null) method.invoke(original, *args) else method.invoke(original)
-    }
 }
 
 /**
@@ -1871,19 +1856,19 @@ internal class ClipboardManagerProxyHandler(
                 "getPrimaryClip" -> handleGetPrimaryClip(method, args, isVirtual)
                 "hasPrimaryClip" -> handleHasPrimaryClip(method, args, isVirtual)
                 "getPrimaryClipDescription" -> handleGetPrimaryClipDescription(method, args, isVirtual)
-                "addPrimaryClipChangedListener" -> invokeOriginal(method, args)
-                "removePrimaryClipChangedListener" -> invokeOriginal(method, args)
+                "addPrimaryClipChangedListener" -> invokeOriginalOf(original, method, args)
+                "removePrimaryClipChangedListener" -> invokeOriginalOf(original, method, args)
                 "hasClipboardText" -> handleHasClipboardText(method, args, isVirtual)
-                else -> invokeOriginal(method, args)
+                else -> invokeOriginalOf(original, method, args)
             }
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Error in ${method.name}")
-            try { invokeOriginal(method, args) } catch (_: Exception) { null }
+            try { invokeOriginalOf(original, method, args) } catch (_: Exception) { null }
         }
     }
 
     private fun handleSetPrimaryClip(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual || args == null) return invokeOriginal(method, args)
+        if (!isVirtual || args == null) return invokeOriginalOf(original, method, args)
 
         val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
@@ -1892,14 +1877,14 @@ internal class ClipboardManagerProxyHandler(
             manager.setClipForInstance(instanceId, clipData)
             Timber.tag(TAG).d("Clipboard set for instance: $instanceId (isolated)")
             // Also set on real clipboard for cross-app paste support
-            return invokeOriginal(method, args)
+            return invokeOriginalOf(original, method, args)
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleGetPrimaryClip(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
 
         val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
@@ -1910,22 +1895,22 @@ internal class ClipboardManagerProxyHandler(
             }
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleHasPrimaryClip(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
 
         val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
             return manager.getClipForInstance(instanceId) != null
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleGetPrimaryClipDescription(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
 
         val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
@@ -1938,11 +1923,11 @@ internal class ClipboardManagerProxyHandler(
             }
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleHasClipboardText(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
 
         val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
@@ -1954,12 +1939,9 @@ internal class ClipboardManagerProxyHandler(
             } catch (_: Exception) { /* fall through */ }
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
-    private fun invokeOriginal(method: Method, args: Array<out Any>?): Any? {
-        return if (args != null) method.invoke(original, *args) else method.invoke(original)
-    }
 }
 
 /**
@@ -1994,18 +1976,18 @@ internal class AccountManagerProxyHandler(
                 "removeAccount",
                 "removeAccountAsUser" -> handleRemoveAccount(method, args, isVirtual)
                 "getAuthToken",
-                "getAuthTokenLabel" -> invokeOriginal(method, args)
-                "hasFeatures" -> invokeOriginal(method, args)
-                else -> invokeOriginal(method, args)
+                "getAuthTokenLabel" -> invokeOriginalOf(original, method, args)
+                "hasFeatures" -> invokeOriginalOf(original, method, args)
+                else -> invokeOriginalOf(original, method, args)
             }
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Error in ${method.name}")
-            try { invokeOriginal(method, args) } catch (_: Exception) { null }
+            try { invokeOriginalOf(original, method, args) } catch (_: Exception) { null }
         }
     }
 
     private fun handleGetAccounts(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
 
         val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
@@ -2027,11 +2009,11 @@ internal class AccountManagerProxyHandler(
             } catch (_: Exception) { /* fall through */ }
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleGetAccountsByType(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
 
         val accountType = args?.firstOrNull() as? String
         val instanceId = manager.currentGuestPackage()
@@ -2077,7 +2059,7 @@ internal class AccountManagerProxyHandler(
     }
 
     private fun handleAddAccount(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual || args == null) return invokeOriginal(method, args)
+        if (!isVirtual || args == null) return invokeOriginalOf(original, method, args)
 
         val instanceId = manager.currentGuestPackage()
         if (instanceId != null && args.isNotEmpty()) {
@@ -2086,11 +2068,11 @@ internal class AccountManagerProxyHandler(
             return true
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleRemoveAccount(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual || args == null) return invokeOriginal(method, args)
+        if (!isVirtual || args == null) return invokeOriginalOf(original, method, args)
 
         val instanceId = manager.currentGuestPackage()
         if (instanceId != null && args.isNotEmpty()) {
@@ -2098,12 +2080,9 @@ internal class AccountManagerProxyHandler(
             Timber.tag(TAG).d("Removed virtual account for instance: $instanceId")
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
-    private fun invokeOriginal(method: Method, args: Array<out Any>?): Any? {
-        return if (args != null) method.invoke(original, *args) else method.invoke(original)
-    }
 }
 
 /**
@@ -2125,28 +2104,25 @@ internal class WindowManagerProxyHandler(
         return try {
             when (method.name) {
                 "addView" -> handleAddView(method, args, isVirtual)
-                "removeView" -> invokeOriginal(method, args)
-                "updateViewLayout" -> invokeOriginal(method, args)
-                "openSession" -> invokeOriginal(method, args)
-                "getInitialDisplaySize" -> invokeOriginal(method, args)
-                "hasNavigationBar" -> invokeOriginal(method, args)
-                else -> invokeOriginal(method, args)
+                "removeView" -> invokeOriginalOf(original, method, args)
+                "updateViewLayout" -> invokeOriginalOf(original, method, args)
+                "openSession" -> invokeOriginalOf(original, method, args)
+                "getInitialDisplaySize" -> invokeOriginalOf(original, method, args)
+                "hasNavigationBar" -> invokeOriginalOf(original, method, args)
+                else -> invokeOriginalOf(original, method, args)
             }
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Error in ${method.name}")
-            try { invokeOriginal(method, args) } catch (_: Exception) { null }
+            try { invokeOriginalOf(original, method, args) } catch (_: Exception) { null }
         }
     }
 
     private fun handleAddView(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual || args == null) return invokeOriginal(method, args)
+        if (!isVirtual || args == null) return invokeOriginalOf(original, method, args)
         Timber.tag(TAG).d("Virtual app adding window view")
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
-    private fun invokeOriginal(method: Method, args: Array<out Any>?): Any? {
-        return if (args != null) method.invoke(original, *args) else method.invoke(original)
-    }
 }
 
 /**
@@ -2177,20 +2153,20 @@ internal class AudioManagerProxyHandler(
                 "adjustSuggestedStreamVolume" -> handleAdjustVolume(method, args, isVirtual)
                 "setStreamVolume" -> handleSetStreamVolume(method, args, isVirtual)
                 "getStreamVolume",
-                "getStreamMaxVolume" -> invokeOriginal(method, args)
+                "getStreamMaxVolume" -> invokeOriginalOf(original, method, args)
                 "setRingerMode",
-                "getRingerMode" -> invokeOriginal(method, args)
-                "isMusicActive" -> invokeOriginal(method, args)
-                else -> invokeOriginal(method, args)
+                "getRingerMode" -> invokeOriginalOf(original, method, args)
+                "isMusicActive" -> invokeOriginalOf(original, method, args)
+                else -> invokeOriginalOf(original, method, args)
             }
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Error in ${method.name}")
-            try { invokeOriginal(method, args) } catch (_: Exception) { null }
+            try { invokeOriginalOf(original, method, args) } catch (_: Exception) { null }
         }
     }
 
     private fun handleRequestAudioFocus(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
 
         val instanceId = manager.currentGuestPackage()
         if (instanceId != null && args != null) {
@@ -2198,11 +2174,11 @@ internal class AudioManagerProxyHandler(
             Timber.tag(TAG).d("Audio focus requested by instance: $instanceId")
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleAbandonAudioFocus(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
 
         val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
@@ -2210,24 +2186,21 @@ internal class AudioManagerProxyHandler(
             Timber.tag(TAG).d("Audio focus abandoned by instance: $instanceId")
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleAdjustVolume(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
         Timber.tag(TAG).d("Virtual app adjusting volume")
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleSetStreamVolume(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
         Timber.tag(TAG).d("Virtual app setting stream volume")
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
-    private fun invokeOriginal(method: Method, args: Array<out Any>?): Any? {
-        return if (args != null) method.invoke(original, *args) else method.invoke(original)
-    }
 }
 
 /**
@@ -2264,7 +2237,7 @@ internal class JobSchedulerProxyHandler(
                 "cancelAll" -> handleCancelAll(method, args, isVirtual)
                 "getAllPendingJobs" -> handleGetAllPendingJobs(method, args, isVirtual)
                 "getPendingJob" -> handleGetPendingJob(method, args, isVirtual)
-                else -> invokeOriginal(method, args)
+                else -> invokeOriginalOf(original, method, args)
             }
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Error in ${method.name}")
@@ -2273,14 +2246,14 @@ internal class JobSchedulerProxyHandler(
             if (method.name == "schedule" || method.name == "enqueue") {
                 1 // JobScheduler.RESULT_SUCCESS
             } else {
-                try { invokeOriginal(method, args) } catch (_: Exception) { null }
+                try { invokeOriginalOf(original, method, args) } catch (_: Exception) { null }
             }
         }
     }
 
     private fun handleSchedule(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
         if (!isVirtual || args == null) return try {
-            invokeOriginal(method, args)
+            invokeOriginalOf(original, method, args)
         } catch (e: java.lang.reflect.InvocationTargetException) {
             val cause = e.cause ?: e.targetException
             if (cause is SecurityException ||
@@ -2334,7 +2307,7 @@ internal class JobSchedulerProxyHandler(
         // the UID matches the package in the JobInfo. If rewrite failed or
         // the system still rejects it, return RESULT_SUCCESS (1) silently.
         return try {
-            invokeOriginal(method, args)
+            invokeOriginalOf(original, method, args)
         } catch (e: java.lang.reflect.InvocationTargetException) {
             val cause = e.cause ?: e.targetException
             if (cause is SecurityException ||
@@ -2348,7 +2321,7 @@ internal class JobSchedulerProxyHandler(
     }
 
     private fun handleCancel(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual || args == null) return invokeOriginal(method, args)
+        if (!isVirtual || args == null) return invokeOriginalOf(original, method, args)
 
         val instanceId = manager.currentGuestPackage()
         if (instanceId != null && args.isNotEmpty()) {
@@ -2359,11 +2332,11 @@ internal class JobSchedulerProxyHandler(
             }
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleCancelAll(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
 
         val instanceId = manager.currentGuestPackage()
         if (instanceId != null) {
@@ -2371,15 +2344,15 @@ internal class JobSchedulerProxyHandler(
             Timber.tag(TAG).d("All jobs cancelled for instance: $instanceId")
         }
 
-        return invokeOriginal(method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun handleGetAllPendingJobs(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
 
         // Get all jobs from real scheduler and filter to this instance's tracked ones
         val instanceId = manager.currentGuestPackage()
-        val allJobs = invokeOriginal(method, args) as? List<*> ?: return emptyList<Any>()
+        val allJobs = invokeOriginalOf(original, method, args) as? List<*> ?: return emptyList<Any>()
 
         if (instanceId != null) {
             val trackedIds = trackedJobs[instanceId] ?: return emptyList<Any>()
@@ -2398,13 +2371,10 @@ internal class JobSchedulerProxyHandler(
     }
 
     private fun handleGetPendingJob(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-        if (!isVirtual) return invokeOriginal(method, args)
-        return invokeOriginal(method, args)
+        if (!isVirtual) return invokeOriginalOf(original, method, args)
+        return invokeOriginalOf(original, method, args)
     }
 
-    private fun invokeOriginal(method: Method, args: Array<out Any>?): Any? {
-        return if (args != null) method.invoke(original, *args) else method.invoke(original)
-    }
     }
 
     // ==================== Priority 3 Proxy Install Methods ====================
@@ -2431,7 +2401,7 @@ internal class JobSchedulerProxyHandler(
         ) { original ->
             object : BaseServiceProxy(original, this) {
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-                    if (!isVirtual) return invokeOriginal(method, args)
+                    if (!isVirtual) return invokeOriginalOf(original, method, args)
 
                     val methodName = method.name
                     when (methodName) {
@@ -2441,7 +2411,7 @@ internal class JobSchedulerProxyHandler(
                             // Allow camera access — permission is checked by VirtualPermissionManager
                         }
                     }
-                    return invokeOriginal(method, args)
+                    return invokeOriginalOf(original, method, args)
                 }
             }
         }
@@ -2458,7 +2428,7 @@ internal class JobSchedulerProxyHandler(
         ) { original ->
             object : BaseServiceProxy(original, this) {
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-                    if (!isVirtual) return invokeOriginal(method, args)
+                    if (!isVirtual) return invokeOriginalOf(original, method, args)
 
                     // SvcTrace (v31, W1 narrow): record-only tracing at
                     // this handler's single entry point; dispatch below
@@ -2470,7 +2440,7 @@ internal class JobSchedulerProxyHandler(
                                 // Spoof MAC address if device profile has one
                                 val instanceId = manager.currentGuestPackage()
                                 val profile = if (instanceId != null) manager.getDeviceProfile(instanceId) else null
-                                val connInfo = invokeOriginal(method, args)
+                                val connInfo = invokeOriginalOf(original, method, args)
                                 if (profile != null && connInfo != null) {
                                     try {
                                         val macField = com.nextvm.core.common.findField(connInfo::class.java, "mMacAddress")
@@ -2480,7 +2450,7 @@ internal class JobSchedulerProxyHandler(
                                 }
                                 connInfo
                             }
-                            else -> invokeOriginal(method, args)
+                            else -> invokeOriginalOf(original, method, args)
                         }
                     } catch (e: Exception) {
                         svcTrace("wifi", method.name, true, null, args, null, 0, e)
@@ -2504,7 +2474,7 @@ internal class JobSchedulerProxyHandler(
         ) { original ->
             object : BaseServiceProxy(original, this) {
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-                    if (!isVirtual) return invokeOriginal(method, args)
+                    if (!isVirtual) return invokeOriginalOf(original, method, args)
 
                     when (method.name) {
                         "getAddress" -> {
@@ -2520,7 +2490,7 @@ internal class JobSchedulerProxyHandler(
                             return false
                         }
                     }
-                    return invokeOriginal(method, args)
+                    return invokeOriginalOf(original, method, args)
                 }
             }
         }
@@ -2566,7 +2536,7 @@ internal class JobSchedulerProxyHandler(
             object : BaseServiceProxy(original, this) {
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
                     // Pass through — keyboard sharing between host and guest is expected
-                    return invokeOriginal(method, args)
+                    return invokeOriginalOf(original, method, args)
                 }
             }
         }
@@ -2601,7 +2571,7 @@ internal class JobSchedulerProxyHandler(
         ) { original ->
             object : BaseServiceProxy(original, this) {
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-                    if (!isVirtual) return invokeOriginal(method, args)
+                    if (!isVirtual) return invokeOriginalOf(original, method, args)
 
                     val instanceId = manager.currentGuestPackage()
                     val sdcardRoot = if (instanceId != null) manager.virtualSdcardRoots[instanceId] else null
@@ -2611,12 +2581,12 @@ internal class JobSchedulerProxyHandler(
                         // Apps (especially file explorers) iterate this list to find
                         // browsable storage roots.
                         "getVolumeList" -> {
-                            if (sdcardRoot == null) return invokeOriginal(method, args)
+                            if (sdcardRoot == null) return invokeOriginalOf(original, method, args)
                             return try {
                                 buildVirtualVolumeList(sdcardRoot)
                             } catch (e: Exception) {
                                 Timber.tag(TAG).w("getVolumeList hook failed: ${e.message}")
-                                invokeOriginal(method, args)
+                                invokeOriginalOf(original, method, args)
                             }
                         }
 
@@ -2640,7 +2610,7 @@ internal class JobSchedulerProxyHandler(
                             return "primary"
                         }
                     }
-                    return invokeOriginal(method, args)
+                    return invokeOriginalOf(original, method, args)
                 }
             }
         }
@@ -2700,11 +2670,11 @@ internal class JobSchedulerProxyHandler(
         ) { original ->
             object : BaseServiceProxy(original, this) {
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-                    if (!isVirtual) return invokeOriginal(method, args)
+                    if (!isVirtual) return invokeOriginalOf(original, method, args)
 
                     when (method.name) {
                         "getDisplayInfo" -> {
-                            val result = invokeOriginal(method, args)
+                            val result = invokeOriginalOf(original, method, args)
                             val instanceId = manager.currentGuestPackage()
                             val profile = if (instanceId != null) manager.getDeviceProfile(instanceId) else null
                             if (profile != null && result != null) {
@@ -2730,7 +2700,7 @@ internal class JobSchedulerProxyHandler(
                             return result
                         }
                     }
-                    return invokeOriginal(method, args)
+                    return invokeOriginalOf(original, method, args)
                 }
             }
         }
@@ -2749,7 +2719,7 @@ internal class JobSchedulerProxyHandler(
                 private val virtualWakeLocks = mutableMapOf<String, MutableSet<Any>>()
 
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-                    if (!isVirtual) return invokeOriginal(method, args)
+                    if (!isVirtual) return invokeOriginalOf(original, method, args)
 
                     val instanceId = manager.currentGuestPackage()
 
@@ -2772,7 +2742,7 @@ internal class JobSchedulerProxyHandler(
                             return true
                         }
                     }
-                    return invokeOriginal(method, args)
+                    return invokeOriginalOf(original, method, args)
                 }
             }
         }
@@ -2795,7 +2765,7 @@ internal class JobSchedulerProxyHandler(
         ) { original ->
             object : BaseServiceProxy(original, this) {
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-                    if (!isVirtual) return invokeOriginal(method, args)
+                    if (!isVirtual) return invokeOriginalOf(original, method, args)
 
                     when (method.name) {
                         "vibrate" -> {
@@ -2804,7 +2774,7 @@ internal class JobSchedulerProxyHandler(
                         }
                         "hasVibrator" -> return true
                     }
-                    return invokeOriginal(method, args)
+                    return invokeOriginalOf(original, method, args)
                 }
             }
         }
@@ -2821,7 +2791,7 @@ internal class JobSchedulerProxyHandler(
         ) { original ->
             object : BaseServiceProxy(original, this) {
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-                    if (!isVirtual) return invokeOriginal(method, args)
+                    if (!isVirtual) return invokeOriginalOf(original, method, args)
 
                     when (method.name) {
                         "queryUsageStats", "queryEvents", "queryConfigurationStats" -> {
@@ -2830,7 +2800,7 @@ internal class JobSchedulerProxyHandler(
                         }
                         "isAppInactive" -> return false
                     }
-                    return invokeOriginal(method, args)
+                    return invokeOriginalOf(original, method, args)
                 }
             }
         }
@@ -2847,7 +2817,7 @@ internal class JobSchedulerProxyHandler(
         ) { original ->
             object : BaseServiceProxy(original, this) {
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-                    if (!isVirtual) return invokeOriginal(method, args)
+                    if (!isVirtual) return invokeOriginalOf(original, method, args)
 
                     when (method.name) {
                         "isKeyguardLocked" -> return false  // Appear unlocked to guest apps
@@ -2857,7 +2827,7 @@ internal class JobSchedulerProxyHandler(
                             return null
                         }
                     }
-                    return invokeOriginal(method, args)
+                    return invokeOriginalOf(original, method, args)
                 }
             }
         }
@@ -2898,7 +2868,7 @@ internal class JobSchedulerProxyHandler(
                         // Return empty list to avoid SecurityException
                         "getUsers" -> {
                             try {
-                                invokeOriginal(method, args)
+                                invokeOriginalOf(original, method, args)
                             } catch (e: Exception) {
                                 val cause = if (e is java.lang.reflect.InvocationTargetException) e.cause else e
                                 if (cause is SecurityException) {
@@ -2913,7 +2883,7 @@ internal class JobSchedulerProxyHandler(
                         // getProfiles(int userId, boolean enabledOnly) → List<UserInfo>
                         "getProfiles" -> {
                             try {
-                                invokeOriginal(method, args)
+                                invokeOriginalOf(original, method, args)
                             } catch (e: Exception) {
                                 val cause = if (e is java.lang.reflect.InvocationTargetException) e.cause else e
                                 if (cause is SecurityException) {
@@ -2928,7 +2898,7 @@ internal class JobSchedulerProxyHandler(
                         // getUserInfo(int userId) → UserInfo
                         "getUserInfo" -> {
                             try {
-                                invokeOriginal(method, args)
+                                invokeOriginalOf(original, method, args)
                             } catch (e: Exception) {
                                 val cause = if (e is java.lang.reflect.InvocationTargetException) e.cause else e
                                 if (cause is SecurityException) {
@@ -2961,7 +2931,7 @@ internal class JobSchedulerProxyHandler(
                         // Default: pass through, catch SecurityException
                         else -> {
                             try {
-                                invokeOriginal(method, args)
+                                invokeOriginalOf(original, method, args)
                             } catch (e: Exception) {
                                 val cause = if (e is java.lang.reflect.InvocationTargetException) e.cause else e
                                 if (cause is SecurityException &&
@@ -3054,13 +3024,13 @@ internal class JobSchedulerProxyHandler(
 
                         // getPackagesForOps — return empty list
                         "getPackagesForOps" -> {
-                            return try { invokeOriginal(method, args) } catch (_: Exception) { null }
+                            return try { invokeOriginalOf(original, method, args) } catch (_: Exception) { null }
                         }
                     }
 
                     // All other AppOps methods — pass through
                     return try {
-                        invokeOriginal(method, args)
+                        invokeOriginalOf(original, method, args)
                     } catch (e: Exception) {
                         val cause = e.cause ?: e
                         if (cause is SecurityException) {
@@ -3095,7 +3065,7 @@ internal class JobSchedulerProxyHandler(
         ) { original ->
             object : BaseServiceProxy(original, this) {
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-                    if (!isVirtual) return invokeOriginal(method, args)
+                    if (!isVirtual) return invokeOriginalOf(original, method, args)
                     return when (method.name) {
                         "isDeviceOwnerApp", "isProfileOwnerApp", "isAdminActive",
                         "hasGrantedPolicy", "isManagedProfile", "isDeviceProvisioned" -> false
@@ -3121,7 +3091,7 @@ internal class JobSchedulerProxyHandler(
         ) { original ->
             object : BaseServiceProxy(original, this) {
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-                    if (!isVirtual) return invokeOriginal(method, args)
+                    if (!isVirtual) return invokeOriginalOf(original, method, args)
                     return when (method.name) {
                         "addClient" -> 0                 // int：0 = 无效 client id
                         "removeClient" -> true
@@ -3149,12 +3119,12 @@ internal class JobSchedulerProxyHandler(
         ) { original ->
             object : BaseServiceProxy(original, this) {
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-                    if (!isVirtual) return invokeOriginal(method, args)
+                    if (!isVirtual) return invokeOriginalOf(original, method, args)
                     return when (method.name) {
                         // 创建会话必须转发：不转发则 MediaSession 建不起来、播放器拿不到 MediaController。
                         "createSession" -> {
                             if (args == null) {
-                                invokeOriginal(method, args)
+                                invokeOriginalOf(original, method, args)
                             } else {
                                 val newArgs = args.toMutableList().toTypedArray()
                                 for (i in newArgs.indices) {
@@ -3191,8 +3161,8 @@ internal class JobSchedulerProxyHandler(
         ) { original ->
             object : BaseServiceProxy(original, this) {
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-                    if (!isVirtual) return invokeOriginal(method, args)
-                    return try { invokeOriginal(method, args) }
+                    if (!isVirtual) return invokeOriginalOf(original, method, args)
+                    return try { invokeOriginalOf(original, method, args) }
                     catch (e: Exception) {
                         val cause = if (e is java.lang.reflect.InvocationTargetException) e.cause else e
                         if (cause is SecurityException) {
@@ -3240,7 +3210,7 @@ internal class JobSchedulerProxyHandler(
                             "updateShortcuts"
                         )
                     ) {
-                        return invokeOriginal(method, args)
+                        return invokeOriginalOf(original, method, args)
                     }
                     // Probe first, via direct Log (v112 reroute), so
                     // the next run's log proves the call reached the
@@ -3323,7 +3293,7 @@ internal class JobSchedulerProxyHandler(
                             } else throw e
                         }
                     }
-                    return invokeOriginal(method, args)
+                    return invokeOriginalOf(original, method, args)
                 }
             }
         }
@@ -3340,7 +3310,7 @@ internal class JobSchedulerProxyHandler(
         ) { original ->
             object : BaseServiceProxy(original, this) {
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
-                    if (!isVirtual) return invokeOriginal(method, args)
+                    if (!isVirtual) return invokeOriginalOf(original, method, args)
                     return when (method.name) {
                         "isWallpaperSupported", "isSetWallpaperAllowed" -> false
                         "getWallpaperIdForUser" -> -1
@@ -3401,11 +3371,6 @@ internal class JobSchedulerProxyHandler(
         }
 
         abstract fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any?
-
-        protected fun invokeOriginal(method: Method, args: Array<out Any>?): Any? {
-            return if (args != null) method.invoke(original, *args)
-            else method.invoke(original)
-        }
     }
 
     /**
@@ -3529,3 +3494,9 @@ internal fun svcTrace(
         // Tracing must never break the proxied call.
     }
 }
+
+// 唯一的反射转发实现（原先 11 个 handler 各复制一份 invokeOriginal）。
+// 顶层 private：同文件的嵌套类可直接调用，不需要每个 handler 自己持有一份。
+private fun invokeOriginalOf(original: Any, method: Method, args: Array<out Any>?): Any? =
+    if (args != null) method.invoke(original, *args) else method.invoke(original)
+
