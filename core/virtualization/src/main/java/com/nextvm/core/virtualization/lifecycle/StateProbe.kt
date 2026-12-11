@@ -2,8 +2,8 @@ package com.nextvm.core.virtualization.lifecycle
 
 import com.nextvm.core.common.diagnostics.DiagFiles
 import com.nextvm.core.common.diagnostics.DiagOutput
+import com.nextvm.core.virtualization.diag.fieldOf
 import java.io.File
-import java.lang.reflect.Field
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -100,17 +100,8 @@ object StateProbe {
         }.apply { isDaemon = true; name = "nv-stateprobe" }.start()
     }
 
-    private fun fieldOf(cls: Class<*>, name: String): Field {
-        var c: Class<*>? = cls
-        while (c != null) {
-            try {
-                return c.getDeclaredField(name).apply { isAccessible = true }
-            } catch (_: NoSuchFieldException) {
-                c = c.superclass
-            }
-        }
-        throw NoSuchFieldException(name + " on " + cls.name)
-    }
+    // D-1′：直接用 diag/Reflect.kt 的 fieldOf（唯一实现），不再本地复制。
+    // 语义完全一致：沿父类查找 + isAccessible。
 
     private fun boolField(obj: Any?, cls: Class<*>, name: String): String {
         return try {

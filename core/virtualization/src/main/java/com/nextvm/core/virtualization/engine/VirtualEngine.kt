@@ -35,6 +35,7 @@ import com.nextvm.core.virtualization.lifecycle.GuestProcessStopper
 import com.nextvm.core.virtualization.lifecycle.VirtualApplicationManager
 import com.nextvm.core.virtualization.lifecycle.VirtualConfigurationManager
 import com.nextvm.core.virtualization.lifecycle.VirtualResourceManager
+import com.nextvm.core.virtualization.process.InstanceRuntimeRegistry
 import com.nextvm.core.virtualization.process.VirtualMultiProcessManager
 import com.nextvm.core.virtualization.process.LaunchInput
 import com.nextvm.core.virtualization.process.LaunchOutcome
@@ -146,6 +147,14 @@ class VirtualEngine @Inject constructor(
     private lateinit var processManager: VirtualProcessManager
     private lateinit var activityThreadHook: ActivityThreadHook
     private lateinit var binderProxyManager: BinderProxyManager
+
+    /**
+     * M3-2 影子状态：**只写不读**（读写判断仍走旧状态），用于对照与后续 M3-3/M3-4 切换。
+     * lazy 避免与 initialize() 的 Step 顺序耦合（第一个写点才创建）。
+     */
+    private val instanceRegistry: InstanceRuntimeRegistry by lazy {
+        InstanceRuntimeRegistry(VirtualConstants.MAX_PROCESS_SLOTS)
+    }
 
     // Virtual directories
     private lateinit var virtualRoot: File
@@ -837,6 +846,7 @@ class VirtualEngine @Inject constructor(
                     updateAppState(instanceId) {
                         it.copy(isRunning = true, lastLaunchedAt = System.currentTimeMillis())
                     }
+                    shadowAttach(instanceId, app.packageName, plan.slot, lease?.stubClassName, "reuse")
                     Timber.tag(TAG).i(
                         "Reused live session: ${app.appName} (slot=${plan.slot} task=$taskId)"
                     )
@@ -906,6 +916,7 @@ class VirtualEngine @Inject constructor(
 
             // 8. Register in running apps
             runningApps[instanceId] = app.processSlot
+            shadowAttach(instanceId, app.packageName, app.processSlot, stubClass, "launch")
 
             // 8.3: Activate external storage hooks for this instance.
             // This redirects Environment.getExternalStorageDirectory() and
@@ -956,6 +967,7 @@ class VirtualEngine @Inject constructor(
      */
     fun stopApp(instanceId: String): VmResult<Unit> {
         val slot = runningApps.remove(instanceId)
+        shadowDetach(instanceId, "stop")
         val pmSlot = processManager.getSlotForInstance(instanceId)
         // slot 可能为 null（容器重启后 runningApps 是空的），用 processManager 兜底 ——
         // 否则 releaseSlot 会被跳过，槽永久占用。
@@ -1096,6 +1108,7 @@ class VirtualEngine @Inject constructor(
             // stub 本身按槽整批归还（同一 slot 无其它实例时才还）。
             slotLeases.release(instanceId)
             runningApps.remove(instanceId)
+            shadowDetach(instanceId, "uninstall")
             if (::stubRegistry.isInitialized &&
                 app.processSlot >= 0 &&
                 runningApps.values.none { it == app.processSlot }
@@ -1274,6 +1287,13 @@ class VirtualEngine @Inject constructor(
             runCatching { stubRegistry.markInUse(stub) }
             runningApps[instanceId] = st.slot
             updateAppState(instanceId) { it.copy(isRunning = true) }
+            shadowAttach(
+                instanceId,
+                findApp(instanceId)?.packageName ?: instanceId.substringBefore('_'),
+                st.slot,
+                stub,
+                "adopt",
+            )
             adopted++
             hookStage(
                 "adopted orphan slot=${st.slot} instance=$instanceId stub=$stub pid=${st.pid}",
@@ -1299,6 +1319,31 @@ class VirtualEngine @Inject constructor(
     private fun hookError(msg: String, cause: Throwable) {
         Timber.tag(TAG).w(cause, "hook %s", msg)
         runCatching { DiagnosticsHolder.error("hook", msg, cause) }
+    }
+
+    // ---- M3-2 影子双写：只写 `instanceRegistry`，**不参与任何判断**（读仍走旧状态） ----
+    // 判据：新增 shadow-* 打点后，行为与 golden 逐字不变；影子快照与旧状态一致。
+
+    private fun shadowAttach(
+        instanceId: String,
+        packageName: String,
+        slot: Int,
+        stub: String?,
+        source: String,
+    ) {
+        val runtime = instanceRegistry.attach(instanceId, packageName, slot)
+        // claimStub 返回 null = 该 stub 已登记在别的实例名下（影子阶段的冲突信号，不影响行为）
+        val claimed = stub?.let { instanceRegistry.claimStub(instanceId, listOf(it)) }
+        hookStage(
+            "shadow-attach src=$source instance=$instanceId slot=${runtime.slot} " +
+                "stub=${stub ?: "-"} claimed=${claimed ?: "CONFLICT"} " +
+                "stubs=${instanceRegistry.stubsOfInstance(instanceId).size}",
+        )
+    }
+
+    private fun shadowDetach(instanceId: String, source: String) {
+        val was = instanceRegistry.detach(instanceId)
+        hookStage("shadow-detach src=$source instance=$instanceId was=${was?.slot ?: "-"}")
     }
 
     /**
