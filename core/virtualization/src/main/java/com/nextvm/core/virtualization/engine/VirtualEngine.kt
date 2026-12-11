@@ -130,9 +130,9 @@ class VirtualEngine @Inject constructor(
     private val _status = MutableStateFlow(EngineStatus.NOT_INITIALIZED)
     val status: StateFlow<EngineStatus> = _status.asStateFlow()
 
-    // Installed virtual apps
-    private val _installedApps = MutableStateFlow<List<VirtualApp>>(emptyList())
-    val installedApps: StateFlow<List<VirtualApp>> = _installedApps.asStateFlow()
+    // Installed virtual apps（状态与查询在 InstalledAppsRepository，P2-3 块 1）
+    private val installedAppsRepo = InstalledAppsRepository()
+    val installedApps: StateFlow<List<VirtualApp>> = installedAppsRepo.apps
 
     /**
      * 跨 guest 启动后收养 ORPHAN 的防抖时间戳（elapsedRealtime）。
@@ -563,7 +563,7 @@ class VirtualEngine @Inject constructor(
                 _status.value = EngineStatus.READY
                 Timber.tag(TAG).i(
                     "Virtual Engine fully initialized (Step 16 done: " +
-                        "${_installedApps.value.size} apps)"
+                        "${installedAppsRepo.list().size} apps)"
                 )
                 VmResult.Success(Unit)
             } catch (e: Exception) {
@@ -737,9 +737,7 @@ class VirtualEngine @Inject constructor(
             saveVirtualApp(virtualApp)
 
             // 12. Update installed apps list
-            val current = _installedApps.value.toMutableList()
-            current.add(virtualApp)
-            _installedApps.value = current
+            installedAppsRepo.upsert(virtualApp)
 
             Timber.tag(TAG).i("App installed: ${virtualApp.appName} (${virtualApp.instanceId})")
             return VmResult.Success(virtualApp)
@@ -1135,9 +1133,7 @@ class VirtualEngine @Inject constructor(
             }
 
             // Remove from installed list
-            val current = _installedApps.value.toMutableList()
-            current.removeAll { it.instanceId == instanceId }
-            _installedApps.value = current
+            installedAppsRepo.remove(instanceId)
 
             // Remove saved state
             deleteSavedApp(instanceId)
@@ -1907,14 +1903,12 @@ class VirtualEngine @Inject constructor(
     /**
      * Get a VirtualApp by instance ID.
      */
-    fun findApp(instanceId: String): VirtualApp? =
-        _installedApps.value.find { it.instanceId == instanceId }
+    fun findApp(instanceId: String): VirtualApp? = installedAppsRepo.findApp(instanceId)
 
     /**
      * Get a VirtualApp by package name.
      */
-    fun findAppByPackage(packageName: String): VirtualApp? =
-        _installedApps.value.find { it.packageName == packageName }
+    fun findAppByPackage(packageName: String): VirtualApp? = installedAppsRepo.findAppByPackage(packageName)
 
     /**
      * Find a VirtualApp by matching its ClassLoader.
@@ -1956,7 +1950,7 @@ class VirtualEngine @Inject constructor(
      * Convenience: get list of installed apps (snapshot).
      * Used by ViewModels that don't observe the StateFlow.
      */
-    fun getInstalledApps(): List<VirtualApp> = _installedApps.value
+    fun getInstalledApps(): List<VirtualApp> = installedAppsRepo.list()
 
     /**
      * 诊断快照（**只读**）：把"三个真相"并排输出，用于定位槽位/会话缺陷。
@@ -1973,7 +1967,7 @@ class VirtualEngine @Inject constructor(
             .associate { it.assignedInstanceId to it.slotIndex }
         val leases = runCatching { slotLeases.all() }.getOrNull().orEmpty()
         val leaseByInstance = leases.associateBy { it.instanceId }
-        _installedApps.value.forEach { app ->
+        installedAppsRepo.list().forEach { app ->
             val pmSlot = pmByInstance[app.instanceId]
             val lease = leaseByInstance[app.instanceId]
             out.add(
@@ -2169,12 +2163,7 @@ class VirtualEngine @Inject constructor(
     }
 
     private fun updateAppState(instanceId: String, transform: (VirtualApp) -> VirtualApp) {
-        val current = _installedApps.value.toMutableList()
-        val index = current.indexOfFirst { it.instanceId == instanceId }
-        if (index >= 0) {
-            current[index] = transform(current[index])
-            _installedApps.value = current
-        }
+        installedAppsRepo.update(instanceId, transform)
     }
 
     private fun saveVirtualApp(app: VirtualApp) {
@@ -2258,7 +2247,7 @@ class VirtualEngine @Inject constructor(
             }
         }
 
-        _installedApps.value = apps
+        installedAppsRepo.replaceAll(apps)
         Timber.tag(TAG).d("Loaded ${apps.size} installed apps")
     }
 
