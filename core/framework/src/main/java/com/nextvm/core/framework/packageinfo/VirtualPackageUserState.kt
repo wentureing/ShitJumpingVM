@@ -1,4 +1,4 @@
-package com.nextvm.core.framework.pkg
+package com.nextvm.core.framework.packageinfo
 
 /**
  * Virtual package user state, adapted from Android 16's FrameworkPackageUserState.java.

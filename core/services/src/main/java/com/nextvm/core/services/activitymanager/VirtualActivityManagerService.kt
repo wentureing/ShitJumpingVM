@@ -1,8 +1,8 @@
-package com.nextvm.core.services.am
+package com.nextvm.core.services.activitymanager
 
 import android.app.ActivityManager
 import android.content.pm.ActivityInfo
-import com.nextvm.core.services.pm.VirtualPackageManagerService
+import com.nextvm.core.services.packagemanager.VirtualPackageManagerService
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger

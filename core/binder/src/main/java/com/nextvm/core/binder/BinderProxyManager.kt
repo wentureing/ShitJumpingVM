@@ -7,7 +7,7 @@ import com.nextvm.core.common.AndroidCompat
 import com.nextvm.core.common.findField
 import com.nextvm.core.model.GmsServiceRouter
 import com.nextvm.core.model.VirtualApp
-import com.nextvm.core.services.pm.VirtualPackageManagerService
+import com.nextvm.core.services.packagemanager.VirtualPackageManagerService
 import timber.log.Timber
 import java.lang.reflect.Proxy
 

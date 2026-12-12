@@ -1,7 +1,7 @@
 package com.nextvm.core.services
 
 import android.content.Context
-import com.nextvm.core.services.am.VirtualActivityManagerService
+import com.nextvm.core.services.activitymanager.VirtualActivityManagerService
 import com.nextvm.core.services.component.VirtualBroadcastManager
 import com.nextvm.core.services.component.VirtualContentProviderManager
 import com.nextvm.core.services.component.VirtualServiceLifecycleManager
@@ -9,7 +9,7 @@ import com.nextvm.core.services.gms.VirtualGmsManager
 import com.nextvm.core.services.intent.DeepLinkResolver
 import com.nextvm.core.services.network.VirtualNetworkManager
 import com.nextvm.core.services.permission.VirtualPermissionManager
-import com.nextvm.core.services.pm.VirtualPackageManagerService
+import com.nextvm.core.services.packagemanager.VirtualPackageManagerService
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton

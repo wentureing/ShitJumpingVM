@@ -11,7 +11,7 @@ import com.nextvm.core.hook.NativeHookBridge
 import com.nextvm.core.sandbox.SandboxManager
 import com.nextvm.core.sandbox.VirtualEnvironmentHook
 import com.nextvm.core.services.VirtualServiceManager
-import com.nextvm.core.services.am.VirtualActivityManagerService
+import com.nextvm.core.services.activitymanager.VirtualActivityManagerService
 import com.nextvm.core.services.component.VirtualBroadcastManager
 import com.nextvm.core.services.component.VirtualContentProviderManager
 import com.nextvm.core.services.component.VirtualServiceLifecycleManager
@@ -26,7 +26,7 @@ import com.nextvm.core.services.gms.VirtualGoogleSignInManager
 import com.nextvm.core.services.intent.DeepLinkResolver
 import com.nextvm.core.services.network.VirtualNetworkManager
 import com.nextvm.core.services.permission.VirtualPermissionManager
-import com.nextvm.core.services.pm.VirtualPackageManagerService
+import com.nextvm.core.services.packagemanager.VirtualPackageManagerService
 import com.nextvm.core.virtualization.engine.VirtualEngine
 import com.nextvm.core.virtualization.lifecycle.VirtualApplicationManager
 import com.nextvm.core.services.config.VirtualConfigurationManager

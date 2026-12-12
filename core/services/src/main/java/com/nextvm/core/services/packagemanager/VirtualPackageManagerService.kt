@@ -1,4 +1,4 @@
-package com.nextvm.core.services.pm
+package com.nextvm.core.services.packagemanager
 
 import android.content.ComponentName
 import android.content.Intent
@@ -11,7 +11,7 @@ import android.content.pm.ResolveInfo
 import android.content.pm.ServiceInfo
 import com.nextvm.core.framework.parsing.ComponentDetail
 import com.nextvm.core.framework.parsing.FullPackageInfo
-import com.nextvm.core.framework.pkg.VirtualPackageUserState
+import com.nextvm.core.framework.packageinfo.VirtualPackageUserState
 import com.nextvm.core.model.VirtualApp
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap

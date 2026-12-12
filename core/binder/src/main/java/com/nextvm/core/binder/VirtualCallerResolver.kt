@@ -3,7 +3,7 @@ package com.nextvm.core.binder
 import android.app.Application
 import android.content.Context
 import android.os.Build
-import com.nextvm.core.services.pm.VirtualPackageManagerService
+import com.nextvm.core.services.packagemanager.VirtualPackageManagerService
 import timber.log.Timber
 
 /**
