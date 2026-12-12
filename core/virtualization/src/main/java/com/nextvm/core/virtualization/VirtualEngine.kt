@@ -192,8 +192,8 @@ class VirtualEngine @Inject constructor(
             virtualRootProvider = { ensureVirtualRoot() },
             findApp = { id -> findApp(id) },
             classLoaders = classLoaders,
-            applicationInfoOf = { pkg -> serviceManager.packageManager.getApplicationInfo(pkg) },
-            splitNamesOf = { pkg -> serviceManager.packageManager.getRecord(pkg)?.packageInfo?.splitNames },
+            applicationInfoOf = { packageName -> serviceManager.packageManager.getApplicationInfo(packageName) },
+            splitNamesOf = { packageName -> serviceManager.packageManager.getRecord(packageName)?.packageInfo?.splitNames },
             onStage = { msg -> hookStage(msg) },
         )
     }

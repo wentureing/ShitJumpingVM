@@ -397,9 +397,9 @@ class GmsBinderBridge @Inject constructor() {
          * Create a proxy IBinder that intercepts transactions to rewrite
          * package identity before forwarding to the real GMS binder.
          */
-        fun getProxiedBinder(guestPkg: String, instId: String): IBinder? {
+        fun getProxiedBinder(guestPackageName: String, instanceId: String): IBinder? {
             val real = realBinder ?: return null
-            return GmsBinderProxy(real, guestPkg, instId, this@GmsBinderBridge)
+            return GmsBinderProxy(real, guestPackageName, instanceId, this@GmsBinderBridge)
         }
     }
 

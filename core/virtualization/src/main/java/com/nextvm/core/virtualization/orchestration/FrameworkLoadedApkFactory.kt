@@ -93,8 +93,8 @@ class FrameworkLoadedApkFactory(
             val app2 = findApp(instanceId)
             val frameworkCl = app2?.let { createFrameworkClassLoader(it) }
             val cl = frameworkCl ?: virtualClassLoaderFactory(apkPath, instanceId, root, app2)
-            val pkg = app2?.packageName ?: instanceId.substringBefore('_')
-            GuestClassLoaderRegistry.register(pkg, instanceId, cl)
+            val packageName = app2?.packageName ?: instanceId.substringBefore('_')
+            GuestClassLoaderRegistry.register(packageName, instanceId, cl)
             cl
         }
     }
@@ -200,7 +200,7 @@ class FrameworkLoadedApkFactory(
     }
 
     /** v52 诊断：mPackages 里 guest/host 的 LoadedApk 身份哈希（永不抛）。 */
-    private fun mPackagesWitness(guestPkg: String): String =
+    private fun mPackagesWitness(guestPackageName: String): String =
         try {
             val atClass = Class.forName("android.app.ActivityThread")
             val activityThread = atClass.getMethod("currentActivityThread").invoke(null)
@@ -223,7 +223,7 @@ class FrameworkLoadedApkFactory(
                 val obj = ref?.get() ?: return -1
                 return System.identityHashCode(obj)
             }
-            " mPackages[guest]=#" + refHash(guestPkg) +
+            " mPackages[guest]=#" + refHash(guestPackageName) +
                 " mPackages[host]=#" + refHash(context.packageName)
         } catch (e: Exception) {
             " mPackages=<error ${e.javaClass.simpleName}>"

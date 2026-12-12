@@ -305,8 +305,8 @@ class ContentResolverProxy @Inject constructor() {
 
         // Rewrite package name in ContentValues if present
         if (values != null && values.containsKey("package_name")) {
-            val pkg = values.getAsString("package_name")
-            if (pkg != null && virtualPackages.contains(pkg)) {
+            val packageName = values.getAsString("package_name")
+            if (packageName != null && virtualPackages.contains(packageName)) {
                 val newValues = ContentValues(values)
                 newValues.put("package_name", VirtualConstants.HOST_PACKAGE)
                 return InsertInterception.RewriteValues(newValues)

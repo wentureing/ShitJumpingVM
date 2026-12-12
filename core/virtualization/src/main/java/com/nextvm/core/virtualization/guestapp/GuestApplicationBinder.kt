@@ -407,7 +407,7 @@ class GuestApplicationBinder(
     private fun registerGuestRedirections(
         application: Application,
         instanceId: String,
-        guestPkg: String
+        packageName: String
     ) {
         try {
             if (!DebugFlags.isOn(DebugFlags.GUEST_REDIRECT, true)) {
@@ -426,7 +426,7 @@ class GuestApplicationBinder(
                 instanceId, sdcardDir.absolutePath
             )
             nativeHookBridge.setupAppRedirections(
-                guestPkg, instanceId, appDir.absolutePath
+                packageName, instanceId, appDir.absolutePath
             )
             // G3：把库级白名单下发给 native（绑定 same-guest 作用域；默认值见 LibAllowDefaults）
             nativeHookBridge.setupLibAllow()
@@ -488,7 +488,7 @@ class GuestApplicationBinder(
      */
     private fun patchFrameworkDataDir(
         application: Application,
-        guestPkg: String
+        packageName: String
     ) {
         try {
             val enabled = DebugFlags.isOn(DebugFlags.WEBVIEW_DATA_DIR_FAKE, true)
@@ -497,12 +497,12 @@ class GuestApplicationBinder(
                 DebugTrace.event("v143", "SKIPPED by flag")
                 return
             }
-            if (guestPkg != "com.sandbox.probe") {
-                GuestBreadcrumb.log("v143-datadir skip (whitelist) pkg=" + guestPkg)
-                DebugTrace.detail("v143", "skip whitelist pkg=$guestPkg")
+            if (packageName != "com.sandbox.probe") {
+                GuestBreadcrumb.log("v143-datadir skip (whitelist) pkg=" + packageName)
+                DebugTrace.detail("v143", "skip whitelist pkg=$packageName")
                 return
             }
-            val fake = com.nextvm.core.model.VirtualConstants.syntheticDataDir(guestPkg)
+            val fake = com.nextvm.core.model.VirtualConstants.syntheticDataDir(packageName)
             val loadedApk = try {
                 fieldOf(application.javaClass, "mLoadedApk").get(application)
             } catch (_: Throwable) {
@@ -530,8 +530,8 @@ class GuestApplicationBinder(
             } catch (t: Throwable) {
                 parts.append(" ; mDataDir:").append(t.javaClass.simpleName)
             }
-            DebugTrace.event("v143", "datadir pkg=" + guestPkg + parts)
-            GuestBreadcrumb.log("v143-datadir pkg=" + guestPkg + parts)
+            DebugTrace.event("v143", "datadir pkg=" + packageName + parts)
+            GuestBreadcrumb.log("v143-datadir pkg=" + packageName + parts)
         } catch (t: Throwable) {
             GuestBreadcrumb.log(
                 "v143-datadir FAILED: " + t.javaClass.simpleName + ": " + t.message

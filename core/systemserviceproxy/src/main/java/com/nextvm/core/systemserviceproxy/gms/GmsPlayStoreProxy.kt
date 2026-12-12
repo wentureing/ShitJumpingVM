@@ -382,7 +382,7 @@ class GmsPlayStoreProxy @Inject constructor() {
         billingInterface: Any,
         method: String,
         args: Bundle,
-        guestPkg: String
+        guestPackageName: String
     ): Bundle {
         // The IInAppBillingService interface defines:
         // - isBillingSupported(apiVersion: Int, packageName: String, type: String): Int

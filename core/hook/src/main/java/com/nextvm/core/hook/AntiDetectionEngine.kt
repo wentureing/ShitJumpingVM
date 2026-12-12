@@ -355,8 +355,8 @@ class AntiDetectionEngine @Inject constructor(
             "io.virtualapp",
             "com.nnos.vm"
         )
-        for (pkg in sandboxPackages) {
-            nativeHookBridge.hidePath("/data/data/$pkg")
+        for (packageName in sandboxPackages) {
+            nativeHookBridge.hidePath("/data/data/$packageName")
         }
 
         // 6. Clean environment variables

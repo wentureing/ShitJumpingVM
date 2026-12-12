@@ -279,8 +279,8 @@ class SystemServiceProxyManager @Inject constructor() {
      * Get the process slot assigned to a virtual app instance.
      */
     fun getSlotForInstance(instanceId: String): Int? {
-        val pkg = instanceToPackage[instanceId] ?: return null
-        return packageToSlot[pkg]
+        val packageName = instanceToPackage[instanceId] ?: return null
+        return packageToSlot[packageName]
     }
 
     /**
@@ -361,8 +361,8 @@ class SystemServiceProxyManager @Inject constructor() {
         val name = currentProcessName() ?: return null
         if (name == VirtualConstants.HOST_PACKAGE) return null
         // 子进程形如 `<pkg>:suffix`，取段前
-        val pkg = name.substringBefore(':')
-        return pkg.ifEmpty { null }
+        val packageName = name.substringBefore(':')
+        return packageName.ifEmpty { null }
     }
 
     /** `Application.getProcessName()` 是 API 28+；26/27 走 `ActivityThread.currentProcessName()` 反射。 */
@@ -1117,10 +1117,10 @@ internal class NotificationManagerProxyHandler(
 
         // 三级策略（应用单独 > 配置组 > 全局）：block = 本地答 true，不转发。
         // 见 docs/设计/设计-系统服务代理的欺骗策略.md §1
-        val guestPkg = (args.getOrNull(0) as? String)
-        if (guestPkg != null && !com.nextvm.core.model.NotifPolicy.shouldForward(guestPkg)) {
-            val (mode, source) = com.nextvm.core.model.NotifPolicy.modeWithSource(guestPkg)
-            Timber.tag(TAG).d("Notification blocked for $guestPkg (mode=$mode source=$source)")
+        val guestPackageName = (args.getOrNull(0) as? String)
+        if (guestPackageName != null && !com.nextvm.core.model.NotifPolicy.shouldForward(guestPackageName)) {
+            val (mode, source) = com.nextvm.core.model.NotifPolicy.modeWithSource(guestPackageName)
+            Timber.tag(TAG).d("Notification blocked for $guestPackageName (mode=$mode source=$source)")
             return true
         }
 
@@ -1211,8 +1211,8 @@ internal class NotificationManagerProxyHandler(
         val newArgs = args.toMutableList().toTypedArray()
         // Rewrite package name
         if (args.isNotEmpty() && args[0] is String) {
-            val pkg = args[0] as String
-            if (manager.isVirtualPackage(pkg)) {
+            val packageName = args[0] as String
+            if (manager.isVirtualPackage(packageName)) {
                 newArgs[0] = VirtualConstants.HOST_PACKAGE
             }
         }
@@ -1240,8 +1240,8 @@ internal class NotificationManagerProxyHandler(
 
         // Rewrite package name in first arg
         if (args.isNotEmpty() && args[0] is String) {
-            val pkg = args[0] as String
-            if (manager.isVirtualPackage(pkg)) {
+            val packageName = args[0] as String
+            if (manager.isVirtualPackage(packageName)) {
                 newArgs[0] = VirtualConstants.HOST_PACKAGE
             }
         }
@@ -1279,8 +1279,8 @@ internal class NotificationManagerProxyHandler(
 
         val newArgs = args.toMutableList().toTypedArray()
         if (args.isNotEmpty() && args[0] is String) {
-            val pkg = args[0] as String
-            if (manager.isVirtualPackage(pkg)) {
+            val packageName = args[0] as String
+            if (manager.isVirtualPackage(packageName)) {
                 newArgs[0] = VirtualConstants.HOST_PACKAGE
             }
         }
@@ -1310,8 +1310,8 @@ internal class NotificationManagerProxyHandler(
 
         val newArgs = args.toMutableList().toTypedArray()
         if (args.isNotEmpty() && args[0] is String) {
-            val pkg = args[0] as String
-            if (manager.isVirtualPackage(pkg)) {
+            val packageName = args[0] as String
+            if (manager.isVirtualPackage(packageName)) {
                 newArgs[0] = VirtualConstants.HOST_PACKAGE
             }
         }

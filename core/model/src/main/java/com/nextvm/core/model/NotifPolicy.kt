@@ -216,8 +216,8 @@ object NotifPolicy {
             appendLine("group:$name packages=[${g.packages.sorted().joinToString(",")}] modes=" +
                 g.modes.entries.sortedBy { it.key }.joinToString(",") { "${it.key}=${it.value}" })
         }
-        perAppModes.entries.sortedBy { it.key }.forEach { (pkg, modes) ->
-            appendLine("app:$pkg " + modes.entries.sortedBy { it.key }.joinToString(",") { "${it.key}=${it.value}" })
+        perAppModes.entries.sortedBy { it.key }.forEach { (packageName, modes) ->
+            appendLine("app:$packageName " + modes.entries.sortedBy { it.key }.joinToString(",") { "${it.key}=${it.value}" })
         }
     }
 
@@ -251,8 +251,8 @@ object NotifPolicy {
             g.modes.entries.sortedBy { it.key }.forEach { appendLine("${it.key}=${it.value}") }
             appendLine()
         }
-        perAppModes.entries.sortedBy { it.key }.forEach { (pkg, modes) ->
-            appendLine("[应用-$pkg]")
+        perAppModes.entries.sortedBy { it.key }.forEach { (packageName, modes) ->
+            appendLine("[应用-$packageName]")
             modes.entries.sortedBy { it.key }.forEach { appendLine("${it.key}=${it.value}") }
             appendLine()
         }

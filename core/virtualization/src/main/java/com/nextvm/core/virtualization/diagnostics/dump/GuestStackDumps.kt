@@ -17,7 +17,7 @@ object GuestStackDumps {
     private var packageName: String? = null
 
     /** 采样节奏：联通 guest 在 base 之后追加 +40s/+80s/+160s（v68）。 */
-    fun marksFor(pkg: String?): List<Pair<Long, String>> {
+    fun marksFor(packageName: String?): List<Pair<Long, String>> {
         val baseMarks = listOf(
             300L to "t+0.3s",
             700L to "t+0.7s",
@@ -34,7 +34,7 @@ object GuestStackDumps {
         // calls). Late marks answer the one open question —
         // guest-slow-but-finite vs never-returns — and show
         // what main does if setup ever completes.
-        return if (pkg == "com.greenpoint.android.mc10086.activity") {
+        return if (packageName == "com.greenpoint.android.mc10086.activity") {
             baseMarks + listOf(
                 40_000L to "t+40s",
                 80_000L to "t+80s",
@@ -45,10 +45,10 @@ object GuestStackDumps {
         }
     }
 
-    fun schedule(pkg: String) {
+    fun schedule(packageName: String) {
         if (scheduled) return
         scheduled = true
-        packageName = pkg
+        this.packageName = packageName
         Thread {
             try {
                 val hostApp = Class.forName("android.app.ActivityThread")

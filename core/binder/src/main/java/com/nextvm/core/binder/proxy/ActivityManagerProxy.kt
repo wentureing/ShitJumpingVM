@@ -507,8 +507,8 @@ class ActivityManagerProxy(
         if (intent.hasExtra(VirtualIntentExtras.TARGET_PACKAGE)) {
             return null
         }
-        val pkg = resolveVirtualTargetPackage(intent) ?: return null
-        val app = virtualApps[pkg] ?: return null
+        val packageName = resolveVirtualTargetPackage(intent) ?: return null
+        val app = virtualApps[packageName] ?: return null
         val targetClass = intent.component?.className ?: app.mainActivity
             ?: return null
         // v144 phone-pass probe (PII-safe by design: intent key names,
@@ -522,7 +522,7 @@ class ActivityManagerProxy(
         }
         val rewritten = Intent(intent).apply {
             setClassName(hostPackage, getStubForApp(app))
-            putExtra(VirtualIntentExtras.TARGET_PACKAGE, pkg)
+            putExtra(VirtualIntentExtras.TARGET_PACKAGE, packageName)
             putExtra(VirtualIntentExtras.TARGET_ACTIVITY, targetClass)
             putExtra(VirtualIntentExtras.INSTANCE_ID, app.instanceId)
             putExtra(VirtualIntentExtras.APK_PATH, app.apkPath)
@@ -1146,7 +1146,7 @@ class ActivityManagerProxy(
                 // stub 名字的通道 → 在透传前把"本进程条目"改写掉，与其它名字通道对齐。
                 // 只在 guest 进程改写：主进程的 getProcessName() 是 com.nextvm.app，
                 // 若也改写会污染容器自己的探测（实测 ProcTrace 出现 name=mark.via 的宿主条目）。
-                val guestPkg = findCallingGuestPkg()?.takeIf { p ->
+                val guestPackageName = findCallingGuestPkg()?.takeIf { p ->
                     val self = runCatching { android.app.Application.getProcessName() }.getOrNull()
                     self != null && (self == p || self.startsWith("$p:"))
                 }
@@ -1157,9 +1157,9 @@ class ActivityManagerProxy(
                         ?: continue
                     if (info.pid == myPid) {
                         found = true
-                        if (!guestPkg.isNullOrEmpty()) {
-                            info.processName = guestPkg
-                            info.pkgList = arrayOf(guestPkg)
+                        if (!guestPackageName.isNullOrEmpty()) {
+                            info.processName = guestPackageName
+                            info.pkgList = arrayOf(guestPackageName)
                         }
                         sb.append("{pid=").append(info.pid)
                             .append(" name=").append(info.processName)

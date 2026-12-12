@@ -240,8 +240,8 @@ class NativeHookBridge @Inject constructor() {
         }.getOrNull() ?: runCatching {
             java.io.File(PROC_SELF_CMDLINE).readText().trimEnd('\u0000')
         }.getOrNull()
-        val hostPkg = context?.packageName
-        if (hostPkg != null && procName == hostPkg) {
+        val hostPackageName = context?.packageName
+        if (hostPackageName != null && procName == hostPackageName) {
             initialized = true
             Timber.tag(TAG).i("initNativeHooks skipped: container main process (proc=%s)", procName)
             com.nextvm.core.common.DebugTrace.event(

@@ -98,18 +98,18 @@ object ActivityThreadApplicationPatch {
                 GuestBreadcrumb.log("appBase-wr SKIP already-wrapped $instanceId")
                 return
             }
-            val vctx = com.nextvm.core.sandbox.VirtualContext(
+            val virtualContext = com.nextvm.core.sandbox.VirtualContext(
                 base = cur,
                 instanceId = instanceId,
                 guestPackageName = packageName,
                 sandboxManager = sandboxManager,
             )
             // getApplicationContext() 要返回 guest Application 自己（否则回落到宿主 Application）
-            vctx.setGuestApplication(application)
-            f.set(application, vctx)
+            virtualContext.setGuestApplication(application)
+            f.set(application, virtualContext)
             GuestBreadcrumb.log(
                 "appBase-wr OK $instanceId pkg=$packageName appId=${System.identityHashCode(application)} " +
-                    "vctxId=${System.identityHashCode(vctx)}"
+                    "vctxId=${System.identityHashCode(virtualContext)}"
             )
         } catch (t: Throwable) {
             GuestBreadcrumb.log("appBase-wr FAILED $instanceId: ${t.javaClass.simpleName}: ${t.message}")
