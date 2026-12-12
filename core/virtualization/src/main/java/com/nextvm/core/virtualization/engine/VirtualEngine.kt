@@ -59,6 +59,13 @@ import com.nextvm.core.common.diagnostics.DiagOutput
 import com.nextvm.core.common.diagnostics.DiagnosticsHolder
 import com.nextvm.core.common.diagnostics.DiagnosticsRouter
 import com.nextvm.core.common.diagnostics.FileSink
+import com.nextvm.core.virtualization.engine.hook.ActivityThreadHook
+import com.nextvm.core.virtualization.engine.orchestrate.SlotStateService
+import com.nextvm.core.virtualization.engine.orchestrate.WindowCloser
+import com.nextvm.core.virtualization.engine.orchestrate.InstalledAppsRepository
+import com.nextvm.core.virtualization.engine.orchestrate.FrameworkLoadedApkFactory
+import com.nextvm.core.virtualization.engine.orchestrate.LaunchIntentSpec
+import com.nextvm.core.virtualization.engine.orchestrate.LaunchIntentBuilder
 
 /**
  * VirtualEngine — The heart of NEXTVM.

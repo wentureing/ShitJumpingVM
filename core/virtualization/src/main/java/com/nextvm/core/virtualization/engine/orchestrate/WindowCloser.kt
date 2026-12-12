@@ -1,10 +1,11 @@
-package com.nextvm.core.virtualization.engine
+package com.nextvm.core.virtualization.engine.orchestrate
 
 import android.content.Context
 import com.nextvm.core.common.diagnostics.DiagnosticsHolder
 import com.nextvm.core.virtualization.process.SlotStateFacade
 import com.nextvm.core.virtualization.process.SlotStatus
 import com.nextvm.core.virtualization.process.SlotStatusProbe
+import com.nextvm.core.virtualization.engine.StubRegistry
 
 /**
  * L1 窗口关闭层（P2-3 块 2-a）：关 task、归还已无 task 指向的 stub、按实例/槽关窗口。

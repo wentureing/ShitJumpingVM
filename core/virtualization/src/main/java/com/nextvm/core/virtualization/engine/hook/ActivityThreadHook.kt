@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.engine
+package com.nextvm.core.virtualization.engine.hook
 
 import android.app.Application
 import android.content.ComponentName
@@ -18,6 +18,10 @@ import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
 import java.io.File
 import com.nextvm.core.services.gms.GoogleAccountInfo
 import timber.log.Timber
+import com.nextvm.core.virtualization.engine.StubRegistry
+import com.nextvm.core.virtualization.engine.VirtualEngine
+import com.nextvm.core.virtualization.engine.GuestClassLoaderRegistry
+import com.nextvm.core.virtualization.engine.VirtualClassLoaderInjector
 
 /**
  * ActivityThreadHook — The core mechanism that makes virtual apps work.
