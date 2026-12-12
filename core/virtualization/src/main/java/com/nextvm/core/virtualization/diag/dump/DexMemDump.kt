@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.lifecycle
+package com.nextvm.core.virtualization.diag.dump
 
 import com.nextvm.core.common.diagnostics.DiagFiles
 import com.nextvm.core.common.diagnostics.DiagOutput

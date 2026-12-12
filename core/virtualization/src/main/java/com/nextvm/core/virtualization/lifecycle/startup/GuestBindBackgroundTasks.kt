@@ -1,9 +1,9 @@
 package com.nextvm.core.virtualization.lifecycle.startup
 
-import com.nextvm.core.virtualization.lifecycle.DexMemDump
-import com.nextvm.core.virtualization.lifecycle.StateProbe
-import com.nextvm.core.virtualization.lifecycle.WebViewWarmup
-import com.nextvm.core.virtualization.lifecycle.WebViewWatch
+import com.nextvm.core.virtualization.diag.dump.DexMemDump
+import com.nextvm.core.virtualization.diag.probe.StateProbe
+import com.nextvm.core.virtualization.webview.WebViewWarmup
+import com.nextvm.core.virtualization.webview.WebViewWatch
 import java.io.File
 
 /**

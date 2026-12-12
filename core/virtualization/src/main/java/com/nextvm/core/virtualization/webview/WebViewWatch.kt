@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.lifecycle
+package com.nextvm.core.virtualization.webview
 
 import java.io.File
 import java.text.SimpleDateFormat

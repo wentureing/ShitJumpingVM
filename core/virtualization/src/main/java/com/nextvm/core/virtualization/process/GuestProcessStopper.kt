@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.lifecycle
+package com.nextvm.core.virtualization.process
 
 import android.os.Process
 import java.io.File
@@ -6,7 +6,7 @@ import java.io.File
 /**
  * 真正停掉 guest 进程（`terminateApplication` 只做逻辑终止，进程仍在）。
  *
- * 镜像文档：`docs/代码镜像/core/virtualization/lifecycle/GuestProcessStopper.md`
+ * 镜像文档：`docs/代码镜像/core/virtualization/process/GuestProcessStopper.md`
  */
 internal object GuestProcessStopper {
 

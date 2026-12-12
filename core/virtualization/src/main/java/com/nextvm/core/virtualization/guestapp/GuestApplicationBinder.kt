@@ -18,7 +18,7 @@ import com.nextvm.core.virtualization.diag.probe.SecNeoLoadProbe
 import com.nextvm.core.virtualization.diag.trace.HijackTrace
 import com.nextvm.core.virtualization.diag.trace.InitTrace
 import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
-import com.nextvm.core.virtualization.lifecycle.WebViewWatch
+import com.nextvm.core.virtualization.webview.WebViewWatch
 import com.nextvm.core.virtualization.lifecycle.startup.ActivityThreadApplicationPatch
 import com.nextvm.core.virtualization.lifecycle.startup.GuestBindBackgroundTasks
 import com.nextvm.core.virtualization.lifecycle.startup.GuestDiagnosticsRegistration

@@ -1,7 +1,7 @@
 package com.nextvm.core.virtualization.diag.dump
 
 import android.app.Application
-import com.nextvm.core.virtualization.lifecycle.DiagSuspendGate
+import com.nextvm.core.virtualization.diag.DiagSuspendGate
 import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
 
 /**

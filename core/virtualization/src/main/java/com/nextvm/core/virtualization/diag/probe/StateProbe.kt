@@ -1,7 +1,8 @@
-package com.nextvm.core.virtualization.lifecycle
+package com.nextvm.core.virtualization.diag.probe
 
 import com.nextvm.core.common.diagnostics.DiagFiles
 import com.nextvm.core.common.diagnostics.DiagOutput
+import com.nextvm.core.virtualization.diag.DiagSuspendGate
 import com.nextvm.core.virtualization.diag.fieldOf
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -43,11 +44,6 @@ import java.util.concurrent.atomic.AtomicBoolean
  * samples show whether the proxy is installed in the guest process
  * at all, and if so from when.
  */
-object DiagSuspendGate {
-    /** Serializes diagnostic Thread.getAllStackTraces() calls. */
-    val lock = Any()
-}
-
 object StateProbe {
 
     private val started = AtomicBoolean(false)

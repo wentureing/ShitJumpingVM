@@ -35,7 +35,7 @@ import com.nextvm.core.sandbox.SandboxManager
 import com.nextvm.core.sandbox.VirtualEnvironmentHook
 import com.nextvm.core.services.VirtualServiceManager
 import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
-import com.nextvm.core.virtualization.lifecycle.GuestProcessStopper
+import com.nextvm.core.virtualization.process.GuestProcessStopper
 import com.nextvm.core.virtualization.lifecycle.VirtualApplicationManager
 import com.nextvm.core.services.config.VirtualConfigurationManager
 import com.nextvm.core.services.resource.VirtualResourceManager

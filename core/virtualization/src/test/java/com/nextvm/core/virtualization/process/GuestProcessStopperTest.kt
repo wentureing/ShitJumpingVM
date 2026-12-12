@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.lifecycle
+package com.nextvm.core.virtualization.process
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -7,7 +7,7 @@ import org.junit.Test
 /**
  * `GuestProcessStopper.findPids` 的纯逻辑铆钉（不打真进程）。
  *
- * 说明：docs/代码镜像/core/virtualization/lifecycle/GuestProcessStopper.md
+ * 说明：docs/代码镜像/core/virtualization/process/GuestProcessStopper.md
  */
 class GuestProcessStopperTest {
 
