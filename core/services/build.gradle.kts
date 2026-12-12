@@ -30,4 +30,6 @@ dependencies {
     implementation(libs.coroutines.core)
     implementation(libs.coroutines.android)
     implementation(libs.gson)
+    // V-1：VirtualResourceManager 从 virtualization 迁入后需要（HiddenApiBypass）理解
+    implementation(libs.hiddenapibypass)
 }
