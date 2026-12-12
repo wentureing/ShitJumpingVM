@@ -6,7 +6,6 @@ import android.content.Context
 import android.os.Bundle
 import com.nextvm.core.common.DebugFlags
 import com.nextvm.core.common.DebugTrace
-import com.nextvm.core.common.findField
 import com.nextvm.core.hook.NativeHookBridge
 import com.nextvm.core.sandbox.SandboxManager
 import com.nextvm.core.systemserviceproxy.resource.VirtualResourceManager

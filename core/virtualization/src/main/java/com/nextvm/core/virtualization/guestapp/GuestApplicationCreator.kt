@@ -7,7 +7,6 @@ import android.os.Bundle
 import android.os.Build
 import com.nextvm.core.common.findField
 import com.nextvm.core.common.findMethod
-import com.nextvm.core.virtualization.guestapp.startup.ActivityThreadApplicationPatch
 import com.nextvm.core.virtualization.guestapp.startup.ApplicationInfoFactory
 import com.nextvm.core.virtualization.guestapp.startup.ApplicationOnCreateInvoker
 import com.nextvm.core.virtualization.guestapp.startup.ContentProviderInitializer

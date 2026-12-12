@@ -7,7 +7,6 @@ import com.nextvm.core.virtualization.stubpool.StubRegistry
 import android.content.Context
 import android.content.Intent
 import com.nextvm.core.apk.VirtualClassLoader
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Bundle
 import com.nextvm.core.binder.BinderProxyManager
@@ -46,7 +45,6 @@ import com.nextvm.core.virtualization.process.VirtualMultiProcessManager
 import com.nextvm.core.virtualization.process.LaunchInput
 import com.nextvm.core.virtualization.process.LaunchOutcome
 import com.nextvm.core.virtualization.process.LaunchPlanner
-import com.nextvm.core.virtualization.process.RecordSnapshot
 import com.nextvm.core.virtualization.process.SessionDecision
 import com.nextvm.core.virtualization.process.SlotLease
 import com.nextvm.core.virtualization.process.SlotReconciler
@@ -59,7 +57,6 @@ import timber.log.Timber
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
-import com.nextvm.core.common.diagnostics.DiagOutput
 import com.nextvm.core.common.diagnostics.DiagnosticsHolder
 import com.nextvm.core.common.diagnostics.DiagnosticsRouter
 import com.nextvm.core.common.diagnostics.FileSink
