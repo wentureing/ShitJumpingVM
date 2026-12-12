@@ -1,6 +1,5 @@
 package com.nextvm.core.virtualization.process
 
-import com.nextvm.core.virtualization.process.InstanceState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue

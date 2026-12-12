@@ -5,7 +5,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import com.nextvm.core.virtualization.orchestration.LaunchIntentSpec
 
 /**
  * `LaunchIntentSpec` 的契约铆钉（P2-3 块 2-b，纯 JVM）。
