@@ -1,5 +1,7 @@
 package com.nextvm.core.virtualization.lifecycle
 
+import com.nextvm.core.services.resource.VirtualResourceManager
+
 import android.app.Application
 import android.app.Instrumentation
 import android.content.ContentProvider

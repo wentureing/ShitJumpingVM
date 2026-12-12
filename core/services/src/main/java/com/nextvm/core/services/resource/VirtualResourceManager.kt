@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.lifecycle
+package com.nextvm.core.services.resource
 
 import android.app.Activity
 import android.content.Context

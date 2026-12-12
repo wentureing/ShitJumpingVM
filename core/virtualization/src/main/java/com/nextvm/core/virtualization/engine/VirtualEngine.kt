@@ -33,8 +33,8 @@ import com.nextvm.core.services.VirtualServiceManager
 import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
 import com.nextvm.core.virtualization.lifecycle.GuestProcessStopper
 import com.nextvm.core.virtualization.lifecycle.VirtualApplicationManager
-import com.nextvm.core.virtualization.lifecycle.VirtualConfigurationManager
-import com.nextvm.core.virtualization.lifecycle.VirtualResourceManager
+import com.nextvm.core.services.config.VirtualConfigurationManager
+import com.nextvm.core.services.resource.VirtualResourceManager
 import com.nextvm.core.virtualization.process.InstanceState
 import com.nextvm.core.virtualization.process.InstanceRuntimeRegistry
 import com.nextvm.core.virtualization.process.SlotStateFacade
@@ -47,7 +47,7 @@ import com.nextvm.core.virtualization.process.SessionDecision
 import com.nextvm.core.virtualization.process.SlotLease
 import com.nextvm.core.virtualization.process.SlotReconciler
 import com.nextvm.core.virtualization.process.SlotStatus
-import com.nextvm.core.virtualization.window.VirtualWindowManager
+import com.nextvm.core.services.window.VirtualWindowManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
