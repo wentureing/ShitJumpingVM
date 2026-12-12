@@ -4,7 +4,7 @@ import android.app.Application
 import com.nextvm.core.common.findField
 import com.nextvm.core.virtualization.diag.dump.GuestMemoryDump
 import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
-import com.nextvm.core.virtualization.lifecycle.VirtualApplicationManager.ApplicationRecord
+import com.nextvm.core.virtualization.guestapp.ApplicationRecord
 
 /**
  * guest 插件框架探针（v116-v123）：只读反射观测 PluginLoader 状态。

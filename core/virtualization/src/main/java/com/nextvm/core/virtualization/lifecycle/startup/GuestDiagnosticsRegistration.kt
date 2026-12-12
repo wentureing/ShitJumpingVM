@@ -16,7 +16,7 @@ import com.nextvm.core.virtualization.diag.suppress.AutofillSuppressor
 import com.nextvm.core.virtualization.diag.trace.InitTrace
 import com.nextvm.core.virtualization.diag.LifecycleRecorder
 import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
-import com.nextvm.core.virtualization.lifecycle.VirtualApplicationManager.ApplicationRecord
+import com.nextvm.core.virtualization.guestapp.ApplicationRecord
 
 // 从 hook stats 字符串里取 applied=<n>（轮询降频判据）
 private val APPLIED_RE = Regex("applied=(\\d+)")
