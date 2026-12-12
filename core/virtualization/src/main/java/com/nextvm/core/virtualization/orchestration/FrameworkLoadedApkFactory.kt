@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.engine.orchestrate
+package com.nextvm.core.virtualization.orchestration
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
@@ -12,7 +12,7 @@ import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
 import com.nextvm.core.model.VirtualApp
 import timber.log.Timber
 import java.io.File
-import com.nextvm.core.virtualization.engine.GuestClassLoaderRegistry
+import com.nextvm.core.virtualization.guestclassloader.GuestClassLoaderRegistry
 
 /**
  * 框架 LoadedApk / ClassLoader 的构造与缓存（P2-3 块 2-b'）。

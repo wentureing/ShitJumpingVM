@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.engine
+package com.nextvm.core.virtualization.guestclassloader
 
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap

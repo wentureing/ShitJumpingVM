@@ -1,4 +1,8 @@
-package com.nextvm.core.virtualization.engine
+package com.nextvm.core.virtualization
+
+import com.nextvm.core.virtualization.guestclassloader.GuestClassLoaderRegistry
+import com.nextvm.core.virtualization.process.VirtualProcessManager
+import com.nextvm.core.virtualization.stubpool.StubRegistry
 
 import android.content.Context
 import android.content.Intent
@@ -59,13 +63,13 @@ import com.nextvm.core.common.diagnostics.DiagOutput
 import com.nextvm.core.common.diagnostics.DiagnosticsHolder
 import com.nextvm.core.common.diagnostics.DiagnosticsRouter
 import com.nextvm.core.common.diagnostics.FileSink
-import com.nextvm.core.virtualization.engine.hook.ActivityThreadHook
-import com.nextvm.core.virtualization.engine.orchestrate.SlotStateService
-import com.nextvm.core.virtualization.engine.orchestrate.WindowCloser
-import com.nextvm.core.virtualization.engine.orchestrate.InstalledAppsRepository
-import com.nextvm.core.virtualization.engine.orchestrate.FrameworkLoadedApkFactory
-import com.nextvm.core.virtualization.engine.orchestrate.LaunchIntentSpec
-import com.nextvm.core.virtualization.engine.orchestrate.LaunchIntentBuilder
+import com.nextvm.core.virtualization.hook.ActivityThreadHook
+import com.nextvm.core.virtualization.orchestration.SlotStateService
+import com.nextvm.core.virtualization.orchestration.WindowCloser
+import com.nextvm.core.virtualization.orchestration.InstalledAppsRepository
+import com.nextvm.core.virtualization.orchestration.FrameworkLoadedApkFactory
+import com.nextvm.core.virtualization.orchestration.LaunchIntentSpec
+import com.nextvm.core.virtualization.orchestration.LaunchIntentBuilder
 
 /**
  * VirtualEngine — The heart of NEXTVM.

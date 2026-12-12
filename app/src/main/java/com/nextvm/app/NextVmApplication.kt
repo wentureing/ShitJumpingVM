@@ -2,7 +2,7 @@ package com.nextvm.app
 
 import android.app.Application
 import com.nextvm.core.model.VmResult
-import com.nextvm.core.virtualization.engine.VirtualEngine
+import com.nextvm.core.virtualization.VirtualEngine
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

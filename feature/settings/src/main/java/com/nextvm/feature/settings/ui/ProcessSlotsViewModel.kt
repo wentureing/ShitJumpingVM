@@ -2,7 +2,7 @@ package com.nextvm.feature.settings.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.nextvm.core.virtualization.engine.VirtualEngine
+import com.nextvm.core.virtualization.VirtualEngine
 import com.nextvm.core.virtualization.process.SlotStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers

@@ -14,7 +14,7 @@ import com.nextvm.core.virtualization.diag.probe.LoginProbes
 import com.nextvm.core.virtualization.diag.probe.PluginProbes
 import com.nextvm.core.virtualization.diag.suppress.AutofillSuppressor
 import com.nextvm.core.virtualization.diag.trace.InitTrace
-import com.nextvm.core.virtualization.engine.LifecycleRecorder
+import com.nextvm.core.virtualization.diag.LifecycleRecorder
 import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
 import com.nextvm.core.virtualization.lifecycle.VirtualApplicationManager.ApplicationRecord
 

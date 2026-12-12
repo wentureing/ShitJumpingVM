@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.engine
+package com.nextvm.core.virtualization.guestclassloader
 
 import com.nextvm.core.common.findField
 import timber.log.Timber

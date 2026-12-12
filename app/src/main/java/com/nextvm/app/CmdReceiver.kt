@@ -8,7 +8,7 @@ import android.util.Log
 import com.nextvm.core.model.VmResult
 import com.nextvm.core.common.diagnostics.DiagnosticsHolder
 import com.nextvm.core.sandbox.SandboxManager
-import com.nextvm.core.virtualization.engine.VirtualEngine
+import com.nextvm.core.virtualization.VirtualEngine
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors

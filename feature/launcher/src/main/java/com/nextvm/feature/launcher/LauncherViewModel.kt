@@ -8,7 +8,7 @@ import com.nextvm.core.model.SystemApp
 import com.nextvm.core.model.SystemAppIcon
 import com.nextvm.core.model.VirtualApp
 import com.nextvm.core.model.VmResult
-import com.nextvm.core.virtualization.engine.VirtualEngine
+import com.nextvm.core.virtualization.VirtualEngine
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow

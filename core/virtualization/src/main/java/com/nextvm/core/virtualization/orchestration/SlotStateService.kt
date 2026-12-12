@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.engine.orchestrate
+package com.nextvm.core.virtualization.orchestration
 
 import android.content.Context
 import com.nextvm.core.common.DebugTrace
@@ -11,8 +11,8 @@ import com.nextvm.core.virtualization.process.SlotState
 import com.nextvm.core.virtualization.process.SlotStateFacade
 import com.nextvm.core.virtualization.process.SlotStatus
 import com.nextvm.core.virtualization.process.SlotStatusProbe
-import com.nextvm.core.virtualization.engine.VirtualProcessManager
-import com.nextvm.core.virtualization.engine.StubRegistry
+import com.nextvm.core.virtualization.process.VirtualProcessManager
+import com.nextvm.core.virtualization.stubpool.StubRegistry
 
 /**
  * 槽位状态的查询与回收（P2-3 块 2）。

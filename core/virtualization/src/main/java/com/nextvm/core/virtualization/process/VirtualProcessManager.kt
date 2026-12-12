@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.engine
+package com.nextvm.core.virtualization.process
 
 import com.nextvm.core.model.ProcessSlot
 import com.nextvm.core.model.VirtualConstants

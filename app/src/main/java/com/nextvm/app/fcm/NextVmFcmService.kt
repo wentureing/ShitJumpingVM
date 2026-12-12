@@ -4,7 +4,7 @@ import android.app.Service
 import android.content.Intent
 import android.os.Bundle
 import android.os.IBinder
-import com.nextvm.core.virtualization.engine.VirtualEngine
+import com.nextvm.core.virtualization.VirtualEngine
 import dagger.hilt.android.AndroidEntryPoint
 import timber.log.Timber
 import javax.inject.Inject

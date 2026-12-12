@@ -11,7 +11,7 @@ import androidx.lifecycle.viewModelScope
 import com.nextvm.core.apk.ApkParser
 import com.nextvm.core.model.ApkInfo
 import com.nextvm.core.model.VmResult
-import com.nextvm.core.virtualization.engine.VirtualEngine
+import com.nextvm.core.virtualization.VirtualEngine
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async

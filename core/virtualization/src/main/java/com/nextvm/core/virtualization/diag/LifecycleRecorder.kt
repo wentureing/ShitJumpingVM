@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.engine
+package com.nextvm.core.virtualization.diag
 
 import android.app.Activity
 import android.app.Application

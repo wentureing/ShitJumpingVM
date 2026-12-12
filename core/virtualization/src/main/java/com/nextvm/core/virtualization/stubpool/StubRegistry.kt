@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.engine
+package com.nextvm.core.virtualization.stubpool
 
 import com.nextvm.core.model.StubMapping
 import com.nextvm.core.model.VirtualConstants
