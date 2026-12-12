@@ -29,10 +29,10 @@ import com.nextvm.core.services.permission.VirtualPermissionManager
 import com.nextvm.core.services.pm.VirtualPackageManagerService
 import com.nextvm.core.virtualization.engine.VirtualEngine
 import com.nextvm.core.virtualization.lifecycle.VirtualApplicationManager
-import com.nextvm.core.virtualization.lifecycle.VirtualConfigurationManager
-import com.nextvm.core.virtualization.lifecycle.VirtualResourceManager
+import com.nextvm.core.services.config.VirtualConfigurationManager
+import com.nextvm.core.services.resource.VirtualResourceManager
 import com.nextvm.core.virtualization.process.VirtualMultiProcessManager
-import com.nextvm.core.virtualization.window.VirtualWindowManager
+import com.nextvm.core.services.window.VirtualWindowManager
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn

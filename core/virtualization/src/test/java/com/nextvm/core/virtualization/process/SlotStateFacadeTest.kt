@@ -1,5 +1,6 @@
 package com.nextvm.core.virtualization.process
 
+import com.nextvm.core.virtualization.process.InstanceState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -26,7 +27,8 @@ class SlotStateFacadeTest {
 
     @Test
     fun `R7 leases 合并去重 registry 优先 旧租约兜底`() {
-        facade.attachState("inst-a", "mark.via", 0, "P0\$Standard00", "launch")
+        // P4-2：leases() 只把"启动过"（RUNNING）的实例当运行租约；INSTALLED 会被过滤（D9 的修法）
+        facade.attachState("inst-a", "mark.via", 0, "P0\$Standard00", "launch", InstanceState.RUNNING)
         // 旧租约：A 是同实例（旧 slot=3，应被 registry 的 0 覆盖）、B 只在旧租约里
         val legacy = listOf(
             SlotLease(3, "inst-a", "P3\$Standard00", 100L),
@@ -117,7 +119,7 @@ class SlotStateFacadeTest {
 
     @Test
     fun `R14 leaseOf registry 优先 旧租约兜底`() {
-        facade.attachState("inst-a", "mark.via", 0, "P0\$Standard00", "launch")
+        facade.attachState("inst-a", "mark.via", 0, "P0\$Standard00", "launch", InstanceState.RUNNING)
         val legacy = listOf(
             SlotLease(3, "inst-a", "P3\$Standard00", 100L), // 旧 slot=3，应被 registry 的 0 覆盖
             SlotLease(5, "inst-b", "P5\$Standard00", 200L), // registry 没有 ⇒ 兜底返回
@@ -127,5 +129,18 @@ class SlotStateFacadeTest {
         assertEquals("P0\$Standard00", facade.leaseOf("inst-a", legacy)?.stubClassName)
         assertEquals(5, facade.leaseOf("inst-b", legacy)?.slot)
         assertNull(facade.leaseOf("inst-x", legacy))
+    }
+
+    @Test
+    fun `R15 INSTALLED 的实例不出现在 leases（D9 的修法）`() {
+        // 安装（allocateSlot）只 attach 不置 RUNNING => leases() 必须过滤掉它，
+        // 否则容器启动时 reconcile 会把"已安装未启动"判成 STALE 并 SIGKILL。
+        facade.attachState("inst-installed", "mark.via", 0, null, "allocate")
+        assertTrue(facade.leases(emptyList()).isEmpty())
+        assertTrue(facade.leaseOf("inst-installed", emptyList()) == null)
+
+        // 启动后（RUNNING）才出现在租约视图里
+        facade.attachState("inst-installed", "mark.via", 0, "P0\$Standard00", "launch", InstanceState.RUNNING)
+        assertEquals(1, facade.leases(emptyList()).size)
     }
 }
