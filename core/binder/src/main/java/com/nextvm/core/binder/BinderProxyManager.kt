@@ -33,9 +33,6 @@ class BinderProxyManager(
     private var amProxy: ActivityManagerProxy? = null
     private var pmProxy: PackageManagerProxy? = null
 
-    // Virtual app registry (package name -> VirtualApp)
-    private val virtualApps = mutableMapOf<String, VirtualApp>()
-
     /**
      * Install all Binder proxies.
      * MUST be called after hidden API bypass.
@@ -55,7 +52,6 @@ class BinderProxyManager(
      * will be intercepted and handled virtually.
      */
     fun registerVirtualApp(app: VirtualApp) {
-        virtualApps[app.packageName] = app
         pmProxy?.registerApp(app)
         amProxy?.registerApp(app)
         Timber.tag(TAG).d("Registered virtual app: ${app.packageName}")
@@ -65,24 +61,10 @@ class BinderProxyManager(
      * Unregister a virtual app from the proxy system.
      */
     fun unregisterVirtualApp(packageName: String) {
-        virtualApps.remove(packageName)
         pmProxy?.unregisterApp(packageName)
         amProxy?.unregisterApp(packageName)
         Timber.tag(TAG).d("Unregistered virtual app: $packageName")
     }
-
-    /**
-     * Check if a package is a virtual app.
-     */
-    /**
-     * 0 调用者（2026-12-06 统计）。作废不删：等干净安装验证确实没有运行路径后再删。
-     *
-     * `virtualApps` 仍由 [registerVirtualApp] 填充（供 AMS/PMS 代理使用），
-     * 但"是不是虚拟包"的判定统一走 [SystemServiceProxyManager.isVirtualPackage]。
-     */
-    @Deprecated("0 调用者；判定统一走 SystemServiceProxyManager.isVirtualPackage")
-    fun isVirtualPackage(packageName: String): Boolean =
-        virtualApps.containsKey(packageName)
 
     /**
      * Connect the GMS service router to the ActivityManagerProxy.

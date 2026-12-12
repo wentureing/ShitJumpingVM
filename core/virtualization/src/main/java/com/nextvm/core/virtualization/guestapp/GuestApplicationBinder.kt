@@ -633,20 +633,20 @@ class GuestApplicationBinder(
             // LoadedApk stays registered under the guest name in
             // ActivityThread.mPackages, and guest code keeps seeing
             // the guest package through the VirtualContext wrapper.
-            val hostPkg = (virtualContext as? android.content.ContextWrapper)
+            val hostPackageName = (virtualContext as? android.content.ContextWrapper)
                 ?.baseContext?.packageName
                 ?: runCatching {
                     atClass.getMethod("currentApplication").invoke(null)
                         as? Application
                 }.getOrNull()?.packageName
-            if (hostPkg != null && hostPkg != packageName) {
+            if (hostPackageName != null && hostPackageName != packageName) {
                 runCatching {
                     val pkgField = loadedApkClass.getDeclaredField("mPackageName")
                     pkgField.isAccessible = true
-                    pkgField.set(loadedApk, hostPkg)
+                    pkgField.set(loadedApk, hostPackageName)
                     Timber.tag(TAG).i(
                         "Patched framework LoadedApk mPackageName " +
-                            "$packageName -> $hostPkg (system-facing identity)"
+                            "$packageName -> $hostPackageName (system-facing identity)"
                     )
                 }.onFailure {
                     Timber.tag(TAG).w(it, "Failed to patch LoadedApk mPackageName")

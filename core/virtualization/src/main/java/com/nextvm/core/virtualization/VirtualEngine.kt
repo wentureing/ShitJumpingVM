@@ -1066,13 +1066,13 @@ class VirtualEngine @Inject constructor(
             serviceManager.activityManager.killProcess(instanceId)
             processManager.releaseSlot(slot)
             classLoaders.remove(instanceId)
-            val pkg = findApp(instanceId)?.packageName ?: instanceId.substringBefore('_')
-            GuestClassLoaderRegistry.unregister(pkg, instanceId)
+            val packageName = findApp(instanceId)?.packageName ?: instanceId.substringBefore('_')
+            GuestClassLoaderRegistry.unregister(packageName, instanceId)
 
             // Deactivate storage hooks for this instance
             nativeHookBridge.removeExternalStorageRedirections()
-            nativeHookBridge.removeAppRedirections(pkg)
-            nativeHookBridge.removePathFidelityRedirections(pkg)
+            nativeHookBridge.removeAppRedirections(packageName)
+            nativeHookBridge.removePathFidelityRedirections(packageName)
             virtualEnvironmentHook.deactivate()
 
             // Clean up GMS state (FCM tokens, auth state, Binder connections, billing)
@@ -1095,8 +1095,8 @@ class VirtualEngine @Inject constructor(
         }
         // VM 的 killProcess 只改记录（ProcessState.KILLED），真实进程仍在 —— 必须真的杀，
         // 否则下次 LAUNCH 复用旧进程、拿不到新的 bind（2026-11-26 采 golden 时踩到）。
-        val pkg = findApp(instanceId)?.packageName ?: instanceId.substringBefore('_')
-        val kill = runCatching { GuestProcessStopper.stop(pkg) }
+        val packageName = findApp(instanceId)?.packageName ?: instanceId.substringBefore('_')
+        val kill = runCatching { GuestProcessStopper.stop(packageName) }
             .getOrElse { GuestProcessStopper.StopResult(emptyList(), 0) }
         Timber.tag(TAG).i("Stopped app: $instanceId (pids=${kill.pids} killed=${kill.killed})")
 
