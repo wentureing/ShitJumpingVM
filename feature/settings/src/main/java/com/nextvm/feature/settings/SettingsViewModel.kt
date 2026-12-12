@@ -6,8 +6,8 @@ import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nextvm.core.model.EngineStatus
-import com.nextvm.core.services.gms.VirtualAccountManager
-import com.nextvm.core.services.gms.VirtualGoogleSignInManager
+import com.nextvm.core.systemserviceproxy.gms.VirtualAccountManager
+import com.nextvm.core.systemserviceproxy.gms.VirtualGoogleSignInManager
 import com.nextvm.core.virtualization.VirtualEngine
 import com.nextvm.core.virtualization.process.SlotStatus
 import com.nextvm.core.virtualization.process.SlotUsage

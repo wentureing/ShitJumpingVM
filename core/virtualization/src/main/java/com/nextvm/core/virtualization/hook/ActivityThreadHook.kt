@@ -16,7 +16,7 @@ import com.nextvm.core.common.runSafe
 import com.nextvm.core.model.VirtualIntentExtras
 import com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
 import java.io.File
-import com.nextvm.core.services.gms.GoogleAccountInfo
+import com.nextvm.core.systemserviceproxy.gms.GoogleAccountInfo
 import timber.log.Timber
 import com.nextvm.core.virtualization.stubpool.StubRegistry
 import com.nextvm.core.virtualization.VirtualEngine

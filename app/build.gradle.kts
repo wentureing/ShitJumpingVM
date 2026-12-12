@@ -139,7 +139,7 @@ dependencies {
     implementation(project(":core:designsystem"))
     implementation(project(":core:common"))
     implementation(project(":core:framework"))
-    implementation(project(":core:services"))
+    implementation(project(":core:systemserviceproxy"))
     implementation(project(":feature:launcher"))
     implementation(project(":feature:appmanager"))
     implementation(project(":feature:settings"))

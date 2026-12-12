@@ -6,7 +6,7 @@ import android.content.res.Configuration
 import android.os.Bundle
 import com.nextvm.core.hook.NativeHookBridge
 import com.nextvm.core.sandbox.SandboxManager
-import com.nextvm.core.services.resource.VirtualResourceManager
+import com.nextvm.core.systemserviceproxy.resource.VirtualResourceManager
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton

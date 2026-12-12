@@ -33,12 +33,12 @@ import com.nextvm.core.model.*
 import com.nextvm.core.sandbox.NativeLibManager
 import com.nextvm.core.sandbox.SandboxManager
 import com.nextvm.core.sandbox.VirtualEnvironmentHook
-import com.nextvm.core.services.VirtualServiceManager
+import com.nextvm.core.systemserviceproxy.VirtualServiceManager
 import com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
 import com.nextvm.core.virtualization.process.GuestProcessStopper
 import com.nextvm.core.virtualization.guestapp.VirtualApplicationManager
-import com.nextvm.core.services.config.VirtualConfigurationManager
-import com.nextvm.core.services.resource.VirtualResourceManager
+import com.nextvm.core.systemserviceproxy.config.VirtualConfigurationManager
+import com.nextvm.core.systemserviceproxy.resource.VirtualResourceManager
 import com.nextvm.core.virtualization.process.InstanceState
 import com.nextvm.core.virtualization.process.InstanceRuntimeRegistry
 import com.nextvm.core.virtualization.process.SlotStateFacade
@@ -51,7 +51,7 @@ import com.nextvm.core.virtualization.process.SessionDecision
 import com.nextvm.core.virtualization.process.SlotLease
 import com.nextvm.core.virtualization.process.SlotReconciler
 import com.nextvm.core.virtualization.process.SlotStatus
-import com.nextvm.core.services.window.VirtualWindowManager
+import com.nextvm.core.systemserviceproxy.window.VirtualWindowManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -1227,19 +1227,19 @@ class VirtualEngine @Inject constructor(
                 ?: intent?.component?.packageName
                 ?: intent?.`package`
             val isGms = targetPkg != null && (
-                    targetPkg == com.nextvm.core.services.gms.GmsBinderBridge.GMS_PACKAGE ||
-                    targetPkg == com.nextvm.core.services.gms.GmsBinderBridge.GSF_PACKAGE ||
-                    targetPkg == com.nextvm.core.services.gms.GmsBinderBridge.PLAY_STORE_PACKAGE ||
+                    targetPkg == com.nextvm.core.systemserviceproxy.gms.GmsBinderBridge.GMS_PACKAGE ||
+                    targetPkg == com.nextvm.core.systemserviceproxy.gms.GmsBinderBridge.GSF_PACKAGE ||
+                    targetPkg == com.nextvm.core.systemserviceproxy.gms.GmsBinderBridge.PLAY_STORE_PACKAGE ||
                     targetPkg.startsWith("com.google.android.gms") ||
                     targetPkg.startsWith("com.google.firebase")
             )
             if (isGms && bridge.isInitialized()) {
                 // Already a GmsBinderProxy? Don't double-wrap
-                if (binder is com.nextvm.core.services.gms.GmsBinderBridge.GmsBinderProxy) {
+                if (binder is com.nextvm.core.systemserviceproxy.gms.GmsBinderBridge.GmsBinderProxy) {
                     binder
                 } else {
                     spoofer.registerMapping(guestPackageName, instanceId)
-                    com.nextvm.core.services.gms.GmsBinderBridge.GmsBinderProxy(
+                    com.nextvm.core.systemserviceproxy.gms.GmsBinderBridge.GmsBinderProxy(
                         binder, guestPackageName, instanceId, bridge
                     )
                 }
@@ -1533,7 +1533,7 @@ class VirtualEngine @Inject constructor(
                 if (value != null) data[key] = value
             }
 
-            val message = com.nextvm.core.services.gms.GmsFcmProxy.FcmMessage(
+            val message = com.nextvm.core.systemserviceproxy.gms.GmsFcmProxy.FcmMessage(
                 from = deliveryIntent.getStringExtra("from") ?: "",
                 to = deliveryIntent.getStringExtra("google.message_id") ?: "",
                 messageId = deliveryIntent.getStringExtra("google.message_id") ?: "",
@@ -1930,7 +1930,7 @@ class VirtualEngine @Inject constructor(
     // NOTE: GMS auto-install has been removed. NEXTVM now uses a Hybrid GMS Bridge
     // that proxies guest app GMS calls to the host device's real Google Play Services
     // without copying GMS APKs into the virtual environment.
-    // See: core/services/gms/GmsBinderBridge.kt
+    // See: core/systemserviceproxy/gms/GmsBinderBridge.kt
 
     private fun parseAppJson(json: String): VirtualApp? {
         return try {

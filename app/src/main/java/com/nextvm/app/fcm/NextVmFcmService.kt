@@ -84,7 +84,7 @@ class NextVmFcmService : Service() {
 
     private fun buildFcmMessage(
         extras: Bundle
-    ): com.nextvm.core.services.gms.GmsFcmProxy.FcmMessage {
+    ): com.nextvm.core.systemserviceproxy.gms.GmsFcmProxy.FcmMessage {
         val data = mutableMapOf<String, String>()
         for (key in extras.keySet()) {
             val value = extras.getString(key)
@@ -96,7 +96,7 @@ class NextVmFcmService : Service() {
         val notifTitle = extras.getString("gcm.notification.title")
         val notifBody = extras.getString("gcm.notification.body")
         val notification = if (notifTitle != null || notifBody != null) {
-            com.nextvm.core.services.gms.GmsFcmProxy.NotificationPayload(
+            com.nextvm.core.systemserviceproxy.gms.GmsFcmProxy.NotificationPayload(
                 title = notifTitle,
                 body = notifBody,
                 icon = extras.getString("gcm.notification.icon"),
@@ -104,7 +104,7 @@ class NextVmFcmService : Service() {
             )
         } else null
 
-        return com.nextvm.core.services.gms.GmsFcmProxy.FcmMessage(
+        return com.nextvm.core.systemserviceproxy.gms.GmsFcmProxy.FcmMessage(
             from = extras.getString("from") ?: "",
             to = extras.getString("google.to") ?: "",
             messageId = extras.getString("google.message_id") ?: "",

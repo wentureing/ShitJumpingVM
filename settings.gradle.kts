@@ -34,7 +34,7 @@ include(":core:sandbox")
 include(":core:designsystem")
 include(":core:common")
 include(":core:framework")
-include(":core:services")
+include(":core:systemserviceproxy")
 
 // Feature modules
 include(":feature:launcher")

@@ -9,7 +9,7 @@ import com.nextvm.core.common.DebugTrace
 import com.nextvm.core.common.findField
 import com.nextvm.core.hook.NativeHookBridge
 import com.nextvm.core.sandbox.SandboxManager
-import com.nextvm.core.services.resource.VirtualResourceManager
+import com.nextvm.core.systemserviceproxy.resource.VirtualResourceManager
 import com.nextvm.core.virtualization.diagnostics.ContainerEvidence
 import com.nextvm.core.virtualization.diagnostics.fieldOf
 import com.nextvm.core.virtualization.diagnostics.dump.GuestStackDumps

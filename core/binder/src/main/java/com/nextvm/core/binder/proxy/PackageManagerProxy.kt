@@ -14,7 +14,7 @@ import com.nextvm.core.binder.VirtualCallerResolver
 import com.nextvm.core.model.GmsServiceRouter
 import com.nextvm.core.model.VirtualApp
 import com.nextvm.core.model.VirtualConstants
-import com.nextvm.core.services.packagemanager.VirtualPackageManagerService
+import com.nextvm.core.systemserviceproxy.packagemanager.VirtualPackageManagerService
 import timber.log.Timber
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method

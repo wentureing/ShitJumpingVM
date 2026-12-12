@@ -23,7 +23,7 @@ dependencies {
     implementation(project(":core:common"))
     implementation(project(":core:designsystem"))
     implementation(project(":core:virtualization"))
-    implementation(project(":core:services"))
+    implementation(project(":core:systemserviceproxy"))
 
     implementation(libs.core.ktx)
     implementation(libs.timber)

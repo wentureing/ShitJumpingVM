@@ -22,7 +22,7 @@ dependencies {
     implementation(project(":core:apk"))
     implementation(project(":core:hook"))
     implementation(project(":core:sandbox"))
-    implementation(project(":core:services"))
+    implementation(project(":core:systemserviceproxy"))
 
     implementation(libs.core.ktx)
     implementation(libs.timber)
