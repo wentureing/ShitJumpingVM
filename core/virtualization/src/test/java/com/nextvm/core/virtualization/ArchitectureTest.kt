@@ -25,29 +25,29 @@ class ArchitectureTest {
             }
 
     @Test
-    fun `A1 process 包不得依赖 engine 包`() {
+    fun `A1 process 包不得依赖门面 VirtualEngine`() {
         val bad = offenders(
             "com.nextvm.core.virtualization.process",
-            "com.nextvm.core.virtualization.engine",
+            "com.nextvm.core.virtualization.VirtualEngine",
         )
-        assertTrue("process -> engine 出现反向依赖：$bad", bad.isEmpty())
+        assertTrue("process -> VirtualEngine 出现反向依赖：$bad", bad.isEmpty())
     }
 
     @Test
-    fun `A2 diag 包不得依赖 engine 包`() {
+    fun `A2 diag 包不得依赖门面 VirtualEngine`() {
         val bad = offenders(
             "com.nextvm.core.virtualization.diag",
-            "com.nextvm.core.virtualization.engine",
+            "com.nextvm.core.virtualization.VirtualEngine",
         )
-        assertTrue("diag -> engine 出现反向依赖：$bad", bad.isEmpty())
+        assertTrue("diag -> VirtualEngine 出现反向依赖：$bad", bad.isEmpty())
     }
 
     @Test
-    fun `A3 engine 包不得依赖 ui 包`() {
-        val bad = offenders(
-            "com.nextvm.core.virtualization.engine",
-            "com.nextvm.core.virtualization.ui",
-        )
-        assertTrue("engine -> ui 出现反向依赖：$bad", bad.isEmpty())
+    fun `A3 底层状态包不得依赖 orchestration`() {
+        // process / stubpool / guestclassloader 是"状态与基础设施"，不该反向依赖编排层
+        val bad = offenders("com.nextvm.core.virtualization.process", "com.nextvm.core.virtualization.orchestration") +
+            offenders("com.nextvm.core.virtualization.stubpool", "com.nextvm.core.virtualization.orchestration") +
+            offenders("com.nextvm.core.virtualization.guestclassloader", "com.nextvm.core.virtualization.orchestration")
+        assertTrue("底层 -> orchestration 出现反向依赖：$bad", bad.isEmpty())
     }
 }
