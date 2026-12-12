@@ -34,12 +34,12 @@ class ArchitectureTest {
     }
 
     @Test
-    fun `A2 diag 包不得依赖门面 VirtualEngine`() {
+    fun `A2 diagnostics 包不得依赖门面 VirtualEngine`() {
         val bad = offenders(
-            "com.nextvm.core.virtualization.diag",
+            "com.nextvm.core.virtualization.diagnostics",
             "com.nextvm.core.virtualization.VirtualEngine",
         )
-        assertTrue("diag -> VirtualEngine 出现反向依赖：$bad", bad.isEmpty())
+        assertTrue("diagnostics -> VirtualEngine 出现反向依赖：$bad", bad.isEmpty())
     }
 
     @Test
@@ -49,5 +49,15 @@ class ArchitectureTest {
             offenders("com.nextvm.core.virtualization.stubpool", "com.nextvm.core.virtualization.orchestration") +
             offenders("com.nextvm.core.virtualization.guestclassloader", "com.nextvm.core.virtualization.orchestration")
         assertTrue("底层 -> orchestration 出现反向依赖：$bad", bad.isEmpty())
+    }
+
+    @Test
+    fun `A4 guestapp 不得依赖门面 VirtualEngine`() {
+        // guestapp 是 bind 期的实现层；依赖门面就等于把"VAM 只被引擎调用"倒过来
+        val bad = offenders(
+            "com.nextvm.core.virtualization.guestapp",
+            "com.nextvm.core.virtualization.VirtualEngine",
+        )
+        assertTrue("guestapp -> VirtualEngine 出现反向依赖：$bad", bad.isEmpty())
     }
 }

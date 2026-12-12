@@ -21,9 +21,9 @@ import com.nextvm.core.common.DebugFlags
 import com.nextvm.core.common.DebugTrace
 import com.nextvm.core.common.diagnostics.DiagChannel
 import com.nextvm.core.common.diagnostics.DiagFiles
-import com.nextvm.core.virtualization.diag.ContainerSelfCheck
-import com.nextvm.core.virtualization.diag.SelfCheckRequest
-import com.nextvm.core.virtualization.diag.PathProbe
+import com.nextvm.core.virtualization.diagnostics.ContainerSelfCheck
+import com.nextvm.core.virtualization.diagnostics.SelfCheckRequest
+import com.nextvm.core.virtualization.diagnostics.PathProbe
 import com.nextvm.core.framework.parsing.FrameworkApkParser
 import com.nextvm.core.hook.AntiDetectionEngine
 import com.nextvm.core.hook.JavaIoHooks
@@ -34,7 +34,7 @@ import com.nextvm.core.sandbox.NativeLibManager
 import com.nextvm.core.sandbox.SandboxManager
 import com.nextvm.core.sandbox.VirtualEnvironmentHook
 import com.nextvm.core.services.VirtualServiceManager
-import com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+import com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
 import com.nextvm.core.virtualization.process.GuestProcessStopper
 import com.nextvm.core.virtualization.guestapp.VirtualApplicationManager
 import com.nextvm.core.services.config.VirtualConfigurationManager
@@ -2154,7 +2154,7 @@ class VirtualEngine @Inject constructor(
                         "writePermission=${parsed.writePermission} " +
                         "process=${parsed.processName}"
                     try {
-                        com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb.log(fields)
+                        com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb.log(fields)
                     } catch (_: Throwable) {
                     }
                     Timber.tag(TAG).i("%s", fields)
@@ -2362,7 +2362,7 @@ class VirtualEngine @Inject constructor(
             val currentBase = mBaseField.get(activity) as? android.content.Context
                 ?: run {
                     Timber.tag(TAG).w("Activity base context is null for $instanceId")
-                    com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+                    com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
                         .log("wrapActivityContext SKIP base-null $instanceId")
                     return
                 }
@@ -2370,7 +2370,7 @@ class VirtualEngine @Inject constructor(
             // Don't double-wrap
             if (currentBase is com.nextvm.core.sandbox.VirtualContext) {
                 Timber.tag(TAG).d("Activity already wrapped for $instanceId")
-                com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+                com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
                     .log("wrapActivityContext SKIP already-wrapped $instanceId")
                 return
             }
@@ -2409,12 +2409,12 @@ class VirtualEngine @Inject constructor(
             // 这四个出口都要留 breadcrumb：调用方用 runSafe 包着，异常会被吞，
             // 而 guest 进程的 Timber 在部分 ROM 上不可见 → 只能靠 breadcrumb 判读。
             // 同时打出传进去的 packageName：若它本身是宿主，guestPackageName 就会错。
-            com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+            com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
                 .log("wrapActivityContext OK $instanceId pkg=$packageName base=${currentBase.javaClass.name} " +
                     "activityId=${System.identityHashCode(activity)} vctxId=${System.identityHashCode(virtualContext)}")
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Failed to wrap activity context for $instanceId")
-            com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+            com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
                 .logThrowable("wrapActivityContext FAILED $instanceId", e)
         }
     }

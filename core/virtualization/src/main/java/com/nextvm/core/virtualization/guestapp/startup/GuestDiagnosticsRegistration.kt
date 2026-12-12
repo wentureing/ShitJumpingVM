@@ -8,14 +8,14 @@ import com.nextvm.core.common.diagnostics.DiagnosticsHolder
 import com.nextvm.core.common.diagnostics.DiagnosticsRouter
 import com.nextvm.core.common.diagnostics.FileSink
 import com.nextvm.core.hook.NativeHookBridge
-import com.nextvm.core.virtualization.diag.GuestSelfCheck
-import com.nextvm.core.virtualization.diag.SelfCheckRequest
-import com.nextvm.core.virtualization.diag.probe.LoginProbes
-import com.nextvm.core.virtualization.diag.probe.PluginProbes
-import com.nextvm.core.virtualization.diag.suppress.AutofillSuppressor
-import com.nextvm.core.virtualization.diag.trace.InitTrace
-import com.nextvm.core.virtualization.diag.LifecycleRecorder
-import com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+import com.nextvm.core.virtualization.diagnostics.GuestSelfCheck
+import com.nextvm.core.virtualization.diagnostics.SelfCheckRequest
+import com.nextvm.core.virtualization.diagnostics.probe.LoginProbes
+import com.nextvm.core.virtualization.diagnostics.probe.PluginProbes
+import com.nextvm.core.virtualization.diagnostics.suppress.AutofillSuppressor
+import com.nextvm.core.virtualization.diagnostics.trace.InitTrace
+import com.nextvm.core.virtualization.diagnostics.LifecycleRecorder
+import com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
 import com.nextvm.core.virtualization.guestapp.ApplicationRecord
 
 // 从 hook stats 字符串里取 applied=<n>（轮询降频判据）

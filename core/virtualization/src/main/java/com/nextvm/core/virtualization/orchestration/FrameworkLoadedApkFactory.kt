@@ -7,7 +7,7 @@ import com.nextvm.core.common.diagnostics.DiagOutput
 import com.nextvm.core.model.VirtualConstants
 import com.nextvm.core.sandbox.SandboxManager
 import com.nextvm.core.hook.NativeHookBridge
-import com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+import com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
 
 import com.nextvm.core.model.VirtualApp
 import timber.log.Timber

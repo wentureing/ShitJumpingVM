@@ -6,7 +6,7 @@ import android.content.Context
 import android.content.pm.ProviderInfo
 import android.os.Bundle
 import com.nextvm.core.binder.proxy.ActivityManagerProxy
-import com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+import com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
 import timber.log.Timber
 
 /**

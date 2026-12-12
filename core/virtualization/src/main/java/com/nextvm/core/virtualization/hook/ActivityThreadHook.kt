@@ -14,7 +14,7 @@ import com.nextvm.core.common.diagnostics.DiagOutput
 import com.nextvm.core.common.findField
 import com.nextvm.core.common.runSafe
 import com.nextvm.core.model.VirtualIntentExtras
-import com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+import com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
 import java.io.File
 import com.nextvm.core.services.gms.GoogleAccountInfo
 import timber.log.Timber
@@ -205,14 +205,14 @@ class ActivityThreadHook(
                         // and all guest exceptions must still crash normally.
                         if (uidMismatchSecurity != null &&
                             isToastWindowFailure) {
-                            com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+                            com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
                                 .logThrowable(
                                     "main-looper guard SUPPRESSED guest Toast UID mismatch", e)
                             Timber.tag(TAG).w(e, "Suppressed guest Toast UID mismatch: ${uidMismatchSecurity.message}")
                         } else if (root is SecurityException &&
                             (root.message?.contains("Unknown calling package name") == true ||
                              root.message?.contains("does not belong to") == true)) {
-                            com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+                            com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
                                 .logThrowable(
                                     "main-looper guard SUPPRESSED exception (message consumed)", e)
                             Timber.tag(TAG).w(e, "Suppressed GMS SecurityException in main looper: ${root.message}")
@@ -1375,7 +1375,7 @@ class ActivityThreadHook(
      * This is the injection point for resources, theme, and context wrapping.
      */
     internal fun onActivityPreCreate(activity: android.app.Activity) {
-        com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+        com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
             .log("preCreate enter " + activity.javaClass.name)
         var instanceId = lastLaunchInstanceId
         var apkPath = lastLaunchApkPath
@@ -1463,7 +1463,7 @@ class ActivityThreadHook(
                 "instanceId=$instanceId apkPathNull=${apkPath == null} " +
                 "packageName=$packageName"
             Timber.tag(TAG).w(msg)
-            com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb.log(msg)
+            com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb.log(msg)
             return
         }
 
@@ -1820,19 +1820,19 @@ class NextVmInstrumentation(
     }
 
     override fun callActivityOnCreate(activity: android.app.Activity, icicle: android.os.Bundle?) {
-        com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+        com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
             .log("instr callActivityOnCreate enter " + activity.javaClass.name)
         // Inject resources, theme, context BEFORE onCreate
         try {
             hook.onActivityPreCreate(activity)
         } catch (e: Exception) {
-            com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+            com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
                 .logThrowable("onActivityPreCreate FAILED (logged, continuing)", e)
             Timber.tag(TAG).e(e, "Error in pre-create injection for ${activity::class.java.name}")
         }
         try {
             super.callActivityOnCreate(activity, icicle)
-            com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+            com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
                 .log("instr callActivityOnCreate exit ok " + activity.javaClass.name)
         } catch (e: RuntimeException) {
             // Unwrap UndeclaredThrowableException from Binder proxy invoke
@@ -1842,7 +1842,7 @@ class NextVmInstrumentation(
                 cause.message?.contains("does not own package") == true ||
                 cause.message?.contains("Calling uid") == true
             )) {
-                com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+                com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
                     .logThrowable(
                         "instr onCreate SecurityException SWALLOWED mid-onCreate for " +
                             activity.javaClass.name, e)
@@ -1858,23 +1858,23 @@ class NextVmInstrumentation(
         icicle: android.os.Bundle?,
         persistentState: android.os.PersistableBundle?
     ) {
-        com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+        com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
             .log("instr callActivityOnCreate(persistable) enter " + activity.javaClass.name)
         try {
             hook.onActivityPreCreate(activity)
         } catch (e: Exception) {
-            com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+            com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
                 .logThrowable("onActivityPreCreate FAILED (logged, continuing)", e)
             Timber.tag(TAG).e(e, "Error in pre-create injection for ${activity::class.java.name}")
         }
         try {
             super.callActivityOnCreate(activity, icicle, persistentState)
-            com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+            com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
                 .log("instr callActivityOnCreate(persistable) exit ok " + activity.javaClass.name)
         } catch (e: RuntimeException) {
             val cause = e.cause?.cause ?: e.cause ?: e
             if (cause is SecurityException) {
-                com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+                com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
                     .logThrowable(
                         "instr onCreate(persistable) SecurityException SWALLOWED mid-onCreate for " +
                             activity.javaClass.name, e)
@@ -1887,7 +1887,7 @@ class NextVmInstrumentation(
 
     // Delegate all other Instrumentation methods to base
     override fun newActivity(cl: ClassLoader?, className: String?, intent: Intent?): android.app.Activity {
-        com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+        com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
             .log("instr newActivity " + className)
         // CRITICAL FIX: The ClassLoader 'cl' passed by performLaunchActivity() may be the
         // host app's ClassLoader. We use the GuestClassLoaderRegistry to find the right one.
@@ -2000,7 +2000,7 @@ class NextVmInstrumentation(
     }
 
     override fun newApplication(cl: ClassLoader?, className: String?, context: Context?): android.app.Application {
-        com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+        com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
             .log(
                 "instr newApplication " + className +
                     " clId=" + System.identityHashCode(cl)
@@ -2021,7 +2021,7 @@ class NextVmInstrumentation(
     override fun callActivityOnDestroy(activity: android.app.Activity) {
         val isGuest = GuestClassLoaderRegistry.isGuestClassLoader(activity::class.java.classLoader)
         if (isGuest) {
-            com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
+            com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
                 .log("instr callActivityOnDestroy " + activity.javaClass.name)
             Timber.tag(TAG).d("callActivityOnDestroy for guest: ${activity::class.java.name}")
             // Install Process.killProcess guard before guest onDestroy

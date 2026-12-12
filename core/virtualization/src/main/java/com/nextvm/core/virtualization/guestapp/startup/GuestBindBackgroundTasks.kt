@@ -1,7 +1,7 @@
 package com.nextvm.core.virtualization.guestapp.startup
 
-import com.nextvm.core.virtualization.diag.dump.DexMemDump
-import com.nextvm.core.virtualization.diag.probe.StateProbe
+import com.nextvm.core.virtualization.diagnostics.dump.DexMemDump
+import com.nextvm.core.virtualization.diagnostics.probe.StateProbe
 import com.nextvm.core.virtualization.webview.WebViewWarmup
 import com.nextvm.core.virtualization.webview.WebViewWatch
 import java.io.File
