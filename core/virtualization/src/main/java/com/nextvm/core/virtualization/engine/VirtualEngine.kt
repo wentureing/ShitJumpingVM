@@ -35,6 +35,7 @@ import com.nextvm.core.virtualization.lifecycle.GuestProcessStopper
 import com.nextvm.core.virtualization.lifecycle.VirtualApplicationManager
 import com.nextvm.core.virtualization.lifecycle.VirtualConfigurationManager
 import com.nextvm.core.virtualization.lifecycle.VirtualResourceManager
+import com.nextvm.core.virtualization.process.InstanceState
 import com.nextvm.core.virtualization.process.InstanceRuntimeRegistry
 import com.nextvm.core.virtualization.process.SlotStateFacade
 import com.nextvm.core.virtualization.process.VirtualMultiProcessManager
@@ -897,7 +898,7 @@ class VirtualEngine @Inject constructor(
                     updateAppState(instanceId) {
                         it.copy(isRunning = true, lastLaunchedAt = System.currentTimeMillis())
                     }
-                    slotStateFacade.attachState(instanceId, app.packageName, plan.slot, lease?.stubClassName, "reuse")
+                    slotStateFacade.attachState(instanceId, app.packageName, plan.slot, lease?.stubClassName, "reuse", InstanceState.RUNNING)
                     Timber.tag(TAG).i(
                         "Reused live session: ${app.appName} (slot=${plan.slot} task=$taskId)"
                     )
@@ -979,7 +980,7 @@ class VirtualEngine @Inject constructor(
             )
 
             // 8. Register in running apps
-            slotStateFacade.attachState(instanceId, app.packageName, app.processSlot, stubClass, "launch")
+            slotStateFacade.attachState(instanceId, app.packageName, app.processSlot, stubClass, "launch", InstanceState.RUNNING)
 
             // 8.3: Activate external storage hooks for this instance.
             // This redirects Environment.getExternalStorageDirectory() and

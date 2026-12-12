@@ -36,6 +36,12 @@ class InstanceRuntimeRegistry(val maxSlots: Int) {
     @Synchronized
     fun byInstance(instanceId: String): InstanceRuntime? = byInstance[instanceId]
 
+    /** 改实例状态（INSTALLED → RUNNING 等）；实例不存在时忽略。 */
+    @Synchronized
+    fun setState(instanceId: String, state: InstanceState) {
+        byInstance[instanceId]?.state = state
+    }
+
     @Synchronized
     fun processOf(slot: Int): ProcessRuntime? = processes[slot]
 

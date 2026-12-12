@@ -18,6 +18,7 @@ class SlotStateFacade(
         slot: Int,
         stub: String?,
         source: String,
+        state: InstanceState = InstanceState.INSTALLED,
     ): InstanceRuntime {
         var runtime = registry.attach(instanceId, packageName, slot)
         if (runtime.slot != slot) {
@@ -25,6 +26,9 @@ class SlotStateFacade(
             runtime = registry.attach(instanceId, packageName, slot)
             onEvent("state-reattach src=$source instance=$instanceId slot=$slot")
         }
+        // 安装（INSTALLED）与启动（RUNNING）必须可区分：reconcile 只能回收"曾经启动过"的实例，
+        // 否则容器启动时把"已安装未启动"的全判成 STALE ⇒ 回收 + SIGKILL（D9 的根因）。
+        if (state != InstanceState.INSTALLED) registry.setState(instanceId, state)
         val claimed = stub?.let { registry.claimStub(instanceId, listOf(it)) }
         onEvent(
             "state-attach src=$source instance=$instanceId slot=${runtime.slot} " +
@@ -47,15 +51,19 @@ class SlotStateFacade(
      * 没被 registry 覆盖的（如 `dropLease` 之后重建、或未来其它 acquire 路径）。
      */
     fun leases(legacy: List<SlotLease>): List<SlotLease> {
-        val fromRegistry = registry.snapshot().map { rt ->
-            SlotLease(
-                slot = rt.slot,
-                instanceId = rt.instanceId,
-                stubClassName = rt.stubs.firstOrNull() ?: "",
-                acquiredAtMs = rt.attachedAtMs,
-                taskId = rt.taskId,
-            )
-        }
+        val fromRegistry = registry.snapshot()
+            // **只把"启动过"的实例当运行租约**：INSTALLED 是"已安装但从未启动"，
+            // 它没有进程是正常的 —— 若当成租约，reconcile 会判 STALE 并 SIGKILL（D9）。
+            .filter { it.state != InstanceState.INSTALLED }
+            .map { rt ->
+                SlotLease(
+                    slot = rt.slot,
+                    instanceId = rt.instanceId,
+                    stubClassName = rt.stubs.firstOrNull() ?: "",
+                    acquiredAtMs = rt.attachedAtMs,
+                    taskId = rt.taskId,
+                )
+            }
         val covered = fromRegistry.mapTo(HashSet()) { it.instanceId }
         return fromRegistry + legacy.filter { it.instanceId !in covered }
     }

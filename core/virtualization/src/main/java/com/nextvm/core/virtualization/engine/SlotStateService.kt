@@ -4,6 +4,7 @@ import android.content.Context
 import com.nextvm.core.common.DebugTrace
 import com.nextvm.core.common.diagnostics.DiagnosticsHolder
 import com.nextvm.core.model.VirtualApp
+import com.nextvm.core.virtualization.process.InstanceState
 import com.nextvm.core.virtualization.process.SlotReconciler
 import com.nextvm.core.virtualization.process.SlotLease
 import com.nextvm.core.virtualization.process.SlotState
@@ -105,6 +106,7 @@ class SlotStateService(
                 st.slot,
                 stub,
                 "adopt",
+                InstanceState.RUNNING,
             )
             adopted++
             onStage("adopted orphan slot=${st.slot} instance=$instanceId stub=$stub pid=${st.pid} via=$via")
