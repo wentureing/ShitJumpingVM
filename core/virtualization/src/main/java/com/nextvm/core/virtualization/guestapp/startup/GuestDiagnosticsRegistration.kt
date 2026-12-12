@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.lifecycle.startup
+package com.nextvm.core.virtualization.guestapp.startup
 
 import android.app.Application
 import com.nextvm.core.common.DebugFlags
@@ -15,7 +15,7 @@ import com.nextvm.core.virtualization.diag.probe.PluginProbes
 import com.nextvm.core.virtualization.diag.suppress.AutofillSuppressor
 import com.nextvm.core.virtualization.diag.trace.InitTrace
 import com.nextvm.core.virtualization.diag.LifecycleRecorder
-import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
+import com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
 import com.nextvm.core.virtualization.guestapp.ApplicationRecord
 
 // 从 hook stats 字符串里取 applied=<n>（轮询降频判据）

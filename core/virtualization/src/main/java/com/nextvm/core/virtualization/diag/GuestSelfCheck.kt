@@ -5,7 +5,7 @@ import com.nextvm.core.common.diagnostics.DiagChannel
 import com.nextvm.core.common.diagnostics.DiagFiles
 import com.nextvm.core.hook.JavaIoHooks
 import com.nextvm.core.hook.NativeHookBridge
-import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
+import com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
 import java.io.File
 
 /**

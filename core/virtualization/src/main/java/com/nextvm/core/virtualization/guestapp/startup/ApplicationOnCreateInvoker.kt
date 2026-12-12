@@ -1,8 +1,8 @@
-package com.nextvm.core.virtualization.lifecycle.startup
+package com.nextvm.core.virtualization.guestapp.startup
 
 import android.app.Application
 import android.app.Instrumentation
-import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
+import com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
 import timber.log.Timber
 
 /**

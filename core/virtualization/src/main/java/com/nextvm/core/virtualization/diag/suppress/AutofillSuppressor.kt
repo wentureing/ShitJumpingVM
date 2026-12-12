@@ -1,6 +1,6 @@
 package com.nextvm.core.virtualization.diag.suppress
 
-import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
+import com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
 
 /**
  * Autofill 抑制探针（v129/v131）：阻止 guest 窗口触发 Autofill 会话，并报告视图的 autofill 模式。

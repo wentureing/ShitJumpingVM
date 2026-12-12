@@ -1,8 +1,8 @@
-package com.nextvm.core.virtualization.lifecycle.startup
+package com.nextvm.core.virtualization.guestapp.startup
 
 import android.app.Application
 import com.nextvm.core.virtualization.diag.fieldOf
-import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
+import com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
 
 /**
  * 把 `ActivityThread.mInitialApplication` / `mBoundApplication.appContext` 指向 guest Application。

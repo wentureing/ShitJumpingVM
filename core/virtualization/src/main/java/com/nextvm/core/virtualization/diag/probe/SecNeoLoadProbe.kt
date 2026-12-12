@@ -7,7 +7,7 @@ package com.nextvm.core.virtualization.diag.probe
 import com.nextvm.core.hook.NativeHookBridge
 import com.nextvm.core.virtualization.diag.dump.MapsSnapshot
 import com.nextvm.core.virtualization.diag.dump.RealSnap
-import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
+import com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
 
 object SecNeoLoadProbe {
 

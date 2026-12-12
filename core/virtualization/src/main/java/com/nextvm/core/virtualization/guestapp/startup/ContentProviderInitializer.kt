@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.lifecycle.startup
+package com.nextvm.core.virtualization.guestapp.startup
 
 import android.app.Application
 import android.content.ContentProvider
@@ -6,7 +6,7 @@ import android.content.Context
 import android.content.pm.ProviderInfo
 import android.os.Bundle
 import com.nextvm.core.binder.proxy.ActivityManagerProxy
-import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
+import com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
 import timber.log.Timber
 
 /**

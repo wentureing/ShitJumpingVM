@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.lifecycle
+package com.nextvm.core.virtualization.diag.breadcrumb
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue

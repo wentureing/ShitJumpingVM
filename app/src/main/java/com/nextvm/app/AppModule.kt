@@ -28,7 +28,7 @@ import com.nextvm.core.services.network.VirtualNetworkManager
 import com.nextvm.core.services.permission.VirtualPermissionManager
 import com.nextvm.core.services.packagemanager.VirtualPackageManagerService
 import com.nextvm.core.virtualization.VirtualEngine
-import com.nextvm.core.virtualization.lifecycle.VirtualApplicationManager
+import com.nextvm.core.virtualization.guestapp.VirtualApplicationManager
 import com.nextvm.core.services.config.VirtualConfigurationManager
 import com.nextvm.core.services.resource.VirtualResourceManager
 import com.nextvm.core.virtualization.process.VirtualMultiProcessManager

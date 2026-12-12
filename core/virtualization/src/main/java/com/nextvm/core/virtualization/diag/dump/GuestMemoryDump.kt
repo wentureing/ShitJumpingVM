@@ -2,7 +2,7 @@ package com.nextvm.core.virtualization.diag.dump
 
 import android.app.Application
 import com.nextvm.core.virtualization.diag.DiagSuspendGate
-import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
+import com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
 
 /**
  * guest 侧转储工具：线程栈 / 内存 dex / 小端读取。

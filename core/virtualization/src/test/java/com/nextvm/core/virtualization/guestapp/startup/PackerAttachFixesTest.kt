@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.lifecycle.startup
+package com.nextvm.core.virtualization.guestapp.startup
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

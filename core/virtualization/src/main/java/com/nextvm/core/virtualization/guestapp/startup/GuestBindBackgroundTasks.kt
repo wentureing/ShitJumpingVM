@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.lifecycle.startup
+package com.nextvm.core.virtualization.guestapp.startup
 
 import com.nextvm.core.virtualization.diag.dump.DexMemDump
 import com.nextvm.core.virtualization.diag.probe.StateProbe

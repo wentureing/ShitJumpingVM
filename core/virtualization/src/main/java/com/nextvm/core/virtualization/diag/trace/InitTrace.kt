@@ -1,6 +1,6 @@
 package com.nextvm.core.virtualization.diag.trace
 
-import com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
+import com.nextvm.core.virtualization.diag.breadcrumb.GuestBreadcrumb
 import java.io.File
 
 /**

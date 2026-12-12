@@ -1,4 +1,4 @@
-package com.nextvm.core.virtualization.lifecycle
+package com.nextvm.core.virtualization.guestapp
 
 import android.app.Application
 import android.content.Context
@@ -7,17 +7,13 @@ import android.os.Bundle
 import com.nextvm.core.hook.NativeHookBridge
 import com.nextvm.core.sandbox.SandboxManager
 import com.nextvm.core.services.resource.VirtualResourceManager
-import com.nextvm.core.virtualization.guestapp.ApplicationRecord
-import com.nextvm.core.virtualization.guestapp.ApplicationRegistry
-import com.nextvm.core.virtualization.guestapp.GuestApplicationBinder
-import com.nextvm.core.virtualization.guestapp.GuestApplicationCreator
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * guest Application 生命周期的门面：bind 委托 [GuestApplicationBinder]，记录与回调委托 [ApplicationRegistry]。
- * 说明：docs/代码镜像/core/virtualization/lifecycle/VirtualApplicationManager.md
+ * 说明：docs/代码镜像/core/virtualization/guestapp/VirtualApplicationManager.md
  */
 @Singleton
 class VirtualApplicationManager @Inject constructor(

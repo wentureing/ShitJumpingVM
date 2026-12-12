@@ -7,14 +7,14 @@ import android.os.Bundle
 import android.os.Build
 import com.nextvm.core.common.findField
 import com.nextvm.core.common.findMethod
-import com.nextvm.core.virtualization.lifecycle.startup.ActivityThreadApplicationPatch
-import com.nextvm.core.virtualization.lifecycle.startup.ApplicationInfoFactory
-import com.nextvm.core.virtualization.lifecycle.startup.ApplicationOnCreateInvoker
-import com.nextvm.core.virtualization.lifecycle.startup.ContentProviderInitializer
-import com.nextvm.core.virtualization.lifecycle.startup.GuestApplicationFactory
-import com.nextvm.core.virtualization.lifecycle.startup.GuestLoadedApkPathInjection
-import com.nextvm.core.virtualization.lifecycle.startup.LoadedApkApplicationPatch
-import com.nextvm.core.virtualization.lifecycle.startup.PackerAttachFixes
+import com.nextvm.core.virtualization.guestapp.startup.ActivityThreadApplicationPatch
+import com.nextvm.core.virtualization.guestapp.startup.ApplicationInfoFactory
+import com.nextvm.core.virtualization.guestapp.startup.ApplicationOnCreateInvoker
+import com.nextvm.core.virtualization.guestapp.startup.ContentProviderInitializer
+import com.nextvm.core.virtualization.guestapp.startup.GuestApplicationFactory
+import com.nextvm.core.virtualization.guestapp.startup.GuestLoadedApkPathInjection
+import com.nextvm.core.virtualization.guestapp.startup.LoadedApkApplicationPatch
+import com.nextvm.core.virtualization.guestapp.startup.PackerAttachFixes
 import timber.log.Timber
 
 /**
