@@ -139,6 +139,8 @@ class PackageManagerProxy(
                 "getInstalledPackages" -> handleGetInstalledPackages(method, args)
                 "getInstalledApplications" -> handleGetInstalledApplications(method, args)
                 "getPackageUid" -> handleGetPackageUid(method, args)
+                "getTargetSdkVersion" -> handleGetTargetSdkVersion(method, args)
+                "getPackagesForUid" -> handleGetPackagesForUid(method, args)
                 "checkPermission" -> handleCheckPermission(method, args)
                 "checkUidPermission" -> handleCheckUidPermission(method, args)
 
@@ -479,8 +481,19 @@ class PackageManagerProxy(
         return invokeOriginal(method, args)
     }
 
-    private fun handleCheckPermission(method: Method, args: Array<out Any>?): Any? {
-        if (args == null || args.size < 2) return invokeOriginal(method, args)
+    /** A1 骨架：guest 包的 targetSdkVersion 取自 record；未命中透传。 */
+    private fun handleGetTargetSdkVersion(method: Method, args: Array<out Any>?): Any? {
+        // TODO(A1): record?.virtualApp?.targetSdkVersion ?: invokeOriginal
+        return invokeOriginal(method, args)
+    }
+
+    /** A3 骨架：myUid 时返回当前 guest 包名；其它 uid 透传。 */
+    private fun handleGetPackagesForUid(method: Method, args: Array<out Any>?): Any? {
+        // TODO(A3): uid == Process.myUid() → arrayOf(currentGuestPackageName)
+        return invokeOriginal(method, args)
+    }
+
+    private fun handleCheckPermission(method: Method, args: Array<out Any>?): Any? {        if (args == null || args.size < 2) return invokeOriginal(method, args)
 
         val permission = args[0] as? String
         val packageName = args[1] as? String
