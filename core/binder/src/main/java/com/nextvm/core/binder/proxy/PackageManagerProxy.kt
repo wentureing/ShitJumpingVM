@@ -481,16 +481,20 @@ class PackageManagerProxy(
         return invokeOriginal(method, args)
     }
 
-    /** A1 骨架：guest 包的 targetSdkVersion 取自 record；未命中透传。 */
+    /** guest 包的 targetSdkVersion 取自安装记录；未命中透传（AOSP 语义：-1 表示不存在）。 */
     private fun handleGetTargetSdkVersion(method: Method, args: Array<out Any>?): Any? {
-        // TODO(A1): record?.virtualApp?.targetSdkVersion ?: invokeOriginal
+        val packageName = args?.getOrNull(0) as? String
+        val record = packageName?.let { virtualPm.getRecord(it) }
+        if (record != null) return record.virtualApp.targetSdkVersion
         return invokeOriginal(method, args)
     }
 
-    /** A3 骨架：myUid 时返回当前 guest 包名；其它 uid 透传。 */
+    /** 只改写"本进程 uid"的查询（真机语义：该 uid 下含自己在内的包名）。 */
     private fun handleGetPackagesForUid(method: Method, args: Array<out Any>?): Any? {
-        // TODO(A3): uid == Process.myUid() → arrayOf(currentGuestPackageName)
-        return invokeOriginal(method, args)
+        val uid = args?.getOrNull(0) as? Int
+        if (uid == null || uid != android.os.Process.myUid()) return invokeOriginal(method, args)
+        val guestPkg = callerResolver.currentGuestPackageName() ?: return invokeOriginal(method, args)
+        return arrayOf(guestPkg)
     }
 
     private fun handleCheckPermission(method: Method, args: Array<out Any>?): Any? {        if (args == null || args.size < 2) return invokeOriginal(method, args)

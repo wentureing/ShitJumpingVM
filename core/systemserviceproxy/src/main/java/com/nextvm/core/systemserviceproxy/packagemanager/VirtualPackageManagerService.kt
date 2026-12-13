@@ -251,7 +251,8 @@ class VirtualPackageManagerService @Inject constructor() {
             this.nativeLibraryDir = record.virtualApp.libDir
             this.enabled = true
             this.flags = this.flags or ApplicationInfo.FLAG_INSTALLED or ApplicationInfo.FLAG_HAS_CODE
-            // TODO(A1): targetSdkVersion 缺失 → guest 读到 0（详见 设计-Java层5个小调整-20261213.md）
+            // origin 里没有解析到该字段（实测 guest 读到 0），以安装记录为准。
+            this.targetSdkVersion = record.virtualApp.targetSdkVersion
         }
     }
 

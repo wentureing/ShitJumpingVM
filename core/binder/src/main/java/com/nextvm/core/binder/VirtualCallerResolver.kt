@@ -88,6 +88,18 @@ class VirtualCallerResolver(
 
     fun currentProcessName(): String? = readProcessName()
 
+    /** 当前进程对应的 guest 包名；非 guest 进程返回 null。 */
+    fun currentGuestPackageName(): String? {
+        val slot = processSlot()
+        if (slot < 0) return null
+        return virtualPm.getAllPackageNames()
+            .asSequence()
+            .mapNotNull { virtualPm.getRecord(it) }
+            .firstOrNull { it.virtualApp.processSlot == slot }
+            ?.virtualApp
+            ?.packageName
+    }
+
     private fun processSlot(): Int {
         cachedSlot?.let { return it }
         val processName = currentProcessName() ?: return -1
