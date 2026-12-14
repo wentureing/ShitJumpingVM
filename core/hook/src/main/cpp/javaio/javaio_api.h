@@ -1,5 +1,26 @@
-// 模块 javaio/：Java 层重定向（v148）
-// 设计：docs/设计/设计-native目录化与模块化-20261214.md §2（对外声明在对应搬迁批次逐个填入）
+// 模块 javaio/：Java 层 I/O 重定向（v148）对外声明（T7）。
+// 定义在 refs.cpp / linux_hooks.cpp / ufs_hooks.cpp / install.cpp；设计见
+// docs/设计/设计-native目录化与模块化-20261214.md §2
 #ifndef NEXTVM_JAVAIO_API_H
 #define NEXTVM_JAVAIO_API_H
+
+#include <string>
+#include <sys/stat.h>
+#include <jni.h>
+
+bool install_java_io_hooks(JNIEnv* env, bool translate);
+void java_io_ensure_real();
+
+jclass find_class_via_forname(JNIEnv* env, const char* slashName);
+void java_io_throw_errno(JNIEnv* env, const char* functionName, int err, const char* path);
+void java_io_throw_ioexception(JNIEnv* env, const char* path, int err);
+void java_io_throw_npe(JNIEnv* env, const char* msg);
+void java_io_record(const char* op, const char* path, int err, int flags);
+jobject java_io_make_fd(JNIEnv* env, int fd);
+void java_io_resolve(JNIEnv* env, jstring path, std::string* out, bool* translated);
+jobject java_io_make_struct_stat(JNIEnv* env, const struct stat& st);
+jobject java_io_stat_impl(JNIEnv* env, jstring jpath, int mode);
+int java_io_get_fd(JNIEnv* env, jobject jfd);
+bool is_container_diag_path(const std::string& p);
+
 #endif  // NEXTVM_JAVAIO_API_H

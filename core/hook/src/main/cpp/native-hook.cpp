@@ -52,6 +52,7 @@
 #include "path/path_api.h"
 #include "procspoof/procspoof_api.h"
 #include "seccomp/seccomp_api.h"
+#include "javaio/javaio_api.h"
 
 namespace mapsline = nextvm::mapsline;
 // 诊断白名单（由 core/common/src/main/resources/diag_channels.tsv 生成，勿手改）
@@ -4818,252 +4819,20 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeInstallRuntimeLoadHook(
  * -> File.exists() 的 UnixFileSystem.checkAccess 只 catch ErrnoException
  * -> 异常逃逸 -> 线程 FATAL（v147 的真实根因，比当时记录的更准确）。
  */
-static jclass find_class_via_forname(JNIEnv* env, const char* slashName) {
-    jclass local = env->FindClass(slashName);
-    if (local != nullptr) return local;
-    if (env->ExceptionCheck()) env->ExceptionClear();
 
-    // Class.forName 用调用者(Class 本身, boot loader)的 ClassLoader -> 能拿到 boot classpath 类
-    jclass classCls = env->FindClass("java/lang/Class");
-    if (classCls == nullptr) {
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        return nullptr;
-    }
-    jmethodID forName = env->GetStaticMethodID(
-        classCls, "forName", "(Ljava/lang/String;)Ljava/lang/Class;");
-    if (forName == nullptr) {
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        env->DeleteLocalRef(classCls);
-        return nullptr;
-    }
-    std::string dotted(slashName);
-    for (auto& c : dotted) if (c == '/') c = '.';
-    jstring jname = env->NewStringUTF(dotted.c_str());
-    jobject cls = env->CallStaticObjectMethod(classCls, forName, jname);
-    env->DeleteLocalRef(jname);
-    env->DeleteLocalRef(classCls);
-    if (env->ExceptionCheck()) env->ExceptionClear();
-    return static_cast<jclass>(cls);
-}
-
-static bool java_io_refs(JNIEnv* env) {
-    if (g_java_io_refs_ready.load()) return true;
-
-    if (g_fd_class == nullptr) {
-        jclass local = env->FindClass("java/io/FileDescriptor");
-        if (local != nullptr) {
-            g_fd_class = static_cast<jclass>(env->NewGlobalRef(local));
-            env->DeleteLocalRef(local);
-            if (g_fd_class != nullptr) {
-                g_fd_ctor = env->GetMethodID(g_fd_class, "<init>", "()V");
-                g_fd_set_int = env->GetMethodID(g_fd_class, "setInt$", "(I)V");
-            }
-        } else if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-        }
-    }
-
-    if (g_errno_class == nullptr) {
-        // 关键：现代 Android 的 ErrnoException 在 android.system 包，不是 libcore.io！
-        // 实测设备 dex：Class descriptor = 'Landroid/system/ErrnoException;'
-        //                flags = PUBLIC FINAL, <init>(String,int)
-        // 从 v141 到上一版，这里一直写的是 libcore/io/ErrnoException -> 永远拿不到
-        // -> 永远 fallback 到 FileNotFoundException -> File.exists() 的
-        //    UnixFileSystem.checkAccess（只 catch ErrnoException）捕获不到 -> FATAL。
-        // 这是 v147 以来"开了 javaIo 就崩"的最终根因。
-        jclass local = find_class_via_forname(env, "android/system/ErrnoException");
-        if (local == nullptr) {
-            // 兼容旧版本（Android 8 及更早用 libcore.io.ErrnoException）
-            local = find_class_via_forname(env, "libcore/io/ErrnoException");
-        }
-        if (local != nullptr) {
-            g_errno_class = static_cast<jclass>(env->NewGlobalRef(local));
-            env->DeleteLocalRef(local);
-            if (g_errno_class != nullptr) {
-                // ErrnoException(String functionName, int errno)
-                g_errno_ctor = env->GetMethodID(
-                    g_errno_class, "<init>", "(Ljava/lang/String;I)V");
-            }
-        } else if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-        }
-    }
-
-    // 兜底：ErrnoException 拿不到时退回 FileNotFoundException，绝不让 hook 变成崩溃源
-    if (g_nfe_class == nullptr) {
-        jclass local = env->FindClass("java/io/FileNotFoundException");
-        if (local != nullptr) {
-            g_nfe_class = static_cast<jclass>(env->NewGlobalRef(local));
-            env->DeleteLocalRef(local);
-            if (g_nfe_class != nullptr) {
-                g_nfe_ctor = env->GetMethodID(g_nfe_class, "<init>", "(Ljava/lang/String;)V");
-            }
-        } else if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-        }
-    }
-
-    // 关键：必须把 ErrnoException 也算进 ok。否则它解析失败时 refs_ready 仍会被置 true，
-    // 之后永远 fallback 到 FileNotFoundException -> File.exists() 的 checkAccess 捕获不到 -> 崩溃。
-    bool ok = (g_fd_class != nullptr && g_fd_ctor != nullptr && g_fd_set_int != nullptr &&
-               g_errno_class != nullptr && g_errno_ctor != nullptr);
-    if (ok) g_java_io_refs_ready.store(true);
-    return ok;
-}
 
 /** v148：抛 libcore.io.ErrnoException（AOSP 行为）；拿不到则退回 FileNotFoundException。 */
-static void java_io_throw_errno(JNIEnv* env, const char* functionName, int err,
-                                const char* path) {
-    java_io_refs(env);
-    if (g_errno_class != nullptr && g_errno_ctor != nullptr) {
-        jstring name = env->NewStringUTF(functionName);
-        jobject exc = env->NewObject(g_errno_class, g_errno_ctor, name, err);
-        env->DeleteLocalRef(name);
-        if (exc != nullptr) {
-            env->Throw(static_cast<jthrowable>(exc));
-            env->DeleteLocalRef(exc);
-            return;
-        }
-        if (env->ExceptionCheck()) env->ExceptionClear();
-    }
-    // ===== 只允许抛 ErrnoException（AOSP 语义） =====
-    // 绝不抛 FileNotFoundException：UnixFileSystem.checkAccess 只 catch ErrnoException，
-    // 别的异常会直接逃逸，把 File.exists() 的调用线程打成 FATAL。
-    // 万一 ErrnoException 仍然拿不到，宁可不抛（调用方看到失败值），也不要抛错类型。
-    LOGI("java_io_throw_errno: ErrnoException unavailable (errno=%d path=%s)",
-         err, path == nullptr ? "" : path);
-}
 
-static void java_io_record(const char* op, const char* path, int err, int flags) {
-    std::lock_guard<std::mutex> guard(g_java_io_recent_mu);
-    JavaIoRecord& r = g_java_io_recent_ring.next(nullptr);
-    snprintf(r.path, sizeof(r.path), "%s", path == nullptr ? "" : path);
-    snprintf(r.op, sizeof(r.op), "%s", op == nullptr ? "?" : op);
-    r.err = err;
-    r.flags = flags;
-}
 
 /** 构造 FileDescriptor（用缓存的 jmethodID） */
-static jobject java_io_make_fd(JNIEnv* env, int fd) {
-    if (!java_io_refs(env)) return nullptr;
-    jobject obj = env->NewObject(g_fd_class, g_fd_ctor);
-    if (obj != nullptr) {
-        env->CallVoidMethod(obj, g_fd_set_int, fd);
-    }
-    return obj;
-}
 
 /** 把 jstring 路径解析成真实路径；*translated 标记是否命中规则 */
-static void java_io_resolve(JNIEnv* env, jstring path, std::string* out,
-                            bool* translated) {
-    *translated = false;
-    const char* raw = env->GetStringUTFChars(path, nullptr);
-    if (raw == nullptr) {
-        out->clear();
-        return;
-    }
-    if (g_java_io_translate.load()) {
-        std::string redirected = redirect_path(raw);
-        if (!redirected.empty()) {
-            g_java_io_translated.fetch_add(1);
-            *out = redirected;
-            *translated = true;
-        } else {
-            *out = raw;
-        }
-    } else {
-        *out = raw;
-    }
-    env->ReleaseStringUTFChars(path, raw);
-}
 
 /* 前置声明：open/access 定义在本文件较早位置，而 java_io_throw_npe 定义在后面 */
-static void java_io_throw_npe(JNIEnv* env, const char* msg);  // java_io_throw_npe_forward
 
 /* 前置声明：定义在文件更下方，open 的日志过滤会用到 */
-static bool is_container_diag_path(const std::string& p);  // is_container_diag_path_forward
 
-static jobject hooked_java_linux_open(JNIEnv* env, jclass, jstring path,
-                                      jint flags, jint mode) {
-    if (path == nullptr) {
-        // AOSP 抛 NullPointerException；绝不能返回 null ——
-        // IoUtils.canOpenReadOnly 会对返回值调 Os.close()，close(null) 在
-        // BlockGuardOs 里触发 fd.isSocket$() -> NPE -> FATAL EXCEPTION: main。
-        java_io_throw_npe(env, "open: path == null");
-        return nullptr;
-    }
-    std::string real;
-    bool translated = false;
-    java_io_resolve(env, path, &real, &translated);
-    if (real.empty()) {
-        // 同上：必须抛 ErrnoException 让调用方 catch，而不是返回 null
-        java_io_throw_errno(env, "open", EINVAL, "");
-        return nullptr;
-    }
 
-    // 容器自己的诊断文件：单独计数，既不计入 total（否则指标里混入日志自身写入），
-    // 也不占日志配额（否则会把真正想看的 guest 访问挤掉）
-    if (is_container_diag_path(real)) {
-        g_java_io_diag_open.fetch_add(1);
-    } else {
-        g_java_io_open_total.fetch_add(1);
-        int n = ++g_java_io_open_logs;
-        if (n <= 200) {
-            LOGI("JavaIo open%s: %s (flags=0x%x)",
-                 translated ? " [xlat]" : "", real.c_str(),
-                 static_cast<unsigned>(flags));
-        }
-    }
-
-    // v148：与 AOSP 一致 —— EINTR 重试
-    int fd;
-    do {
-        fd = ::open(real.c_str(), flags, mode);
-    } while (fd == -1 && errno == EINTR);
-
-    if (fd == -1) {
-        int err = errno;
-        g_java_io_open_fail.fetch_add(1);
-        java_io_record("open", real.c_str(), err, flags);
-        // v148：抛 ErrnoException（AOSP 行为），而不是 FileNotFoundException
-        java_io_throw_errno(env, "open", err, real.c_str());
-        return nullptr;
-    }
-    if (translated) {
-        java_io_record("open", real.c_str(), 0, flags);
-    }
-    return java_io_make_fd(env, fd);
-}
-
-static jboolean hooked_java_linux_access(JNIEnv* env, jclass, jstring path, jint mode) {
-    if (path == nullptr) {
-        java_io_throw_npe(env, "access: path == null");
-        return JNI_FALSE;
-    }
-    std::string real;
-    bool translated = false;
-    java_io_resolve(env, path, &real, &translated);
-    if (real.empty()) {
-        java_io_throw_errno(env, "access", EINVAL, "");
-        return JNI_FALSE;
-    }
-
-    int rc;
-    do {
-        rc = ::access(real.c_str(), mode);
-    } while (rc == -1 && errno == EINTR);
-
-    if (rc == -1) {
-        int err = errno;
-        if (translated) {
-            java_io_record("access", real.c_str(), err, mode);
-        }
-        // v148：AOSP 的 Linux.access 失败时抛 ErrnoException（不是返回 false）
-        java_io_throw_errno(env, "access", err, real.c_str());
-        return JNI_FALSE;
-    }
-    return JNI_TRUE;
-}
 /*
  * 让 Java 层 hook 自己拿到真实函数指针。
  *
@@ -5075,12 +4844,6 @@ static jboolean hooked_java_linux_access(JNIEnv* env, jclass, jstring path, jint
  * 库名一变，::mkdir 就会调到 hooked_mkdir，而那时 real_mkdir 仍为 null -> ENOSYS。
  * 这里显式 dlsym，让 Java 层 hook 不依赖那个前提。
  */
-static void java_io_ensure_real() {
-    if (real_mkdir == nullptr) real_mkdir = (orig_mkdir_t)dlsym(RTLD_DEFAULT, "mkdir");
-    if (real_unlink == nullptr) real_unlink = (orig_unlink_t)dlsym(RTLD_DEFAULT, "unlink");
-    if (real_rename == nullptr) real_rename = (orig_rename_t)dlsym(RTLD_DEFAULT, "rename");
-    if (real_opendir == nullptr) real_opendir = (orig_opendir_t)dlsym(RTLD_DEFAULT, "opendir");
-}
 
 
 /*
@@ -5104,108 +4867,11 @@ static void java_io_ensure_real() {
  *   createFileExclusively0 非 EEXIST 失败 / close 失败 -> JNU_ThrowIOExceptionWithLastError
  * 注意：这些方法**返回 boolean**，但 AOSP 在部分失败路径上**同时抛 IOException**。
  */
-static void java_io_throw_ioexception(JNIEnv* env, const char* path, int err) {
-    jclass cls = find_class_via_forname(env, "java/io/IOException");
-    if (cls == nullptr) {
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        return;
-    }
-    const char* reason = (err != 0) ? strerror(err) : nullptr;
-    std::string msg;
-    if (path != nullptr) msg.append(path);
-    if (reason != nullptr) {
-        if (!msg.empty()) msg.append(": ");
-        msg.append(reason);
-    }
-    jmethodID ctor = env->GetMethodID(cls, "<init>", "(Ljava/lang/String;)V");
-    if (ctor != nullptr) {
-        jstring jmsg = env->NewStringUTF(msg.c_str());
-        jobject exc = env->NewObject(cls, ctor, jmsg);
-        if (jmsg != nullptr) env->DeleteLocalRef(jmsg);
-        if (exc != nullptr) {
-            env->Throw(static_cast<jthrowable>(exc));
-            env->DeleteLocalRef(exc);
-        }
-    } else if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-    }
-    env->DeleteLocalRef(cls);
-}
 
 
-static void java_io_throw_npe(JNIEnv* env, const char* msg) {
-    jclass npe = env->FindClass("java/lang/NullPointerException");
-    if (npe != nullptr) {
-        env->ThrowNew(npe, msg);
-        env->DeleteLocalRef(npe);
-    }
-}
 
-static void hooked_java_linux_mkdir(JNIEnv* env, jclass, jstring path, jint mode) {
-    if (path == nullptr) { java_io_throw_npe(env, "path == null"); return; }
-    std::string real;
-    bool translated = false;
-    java_io_resolve(env, path, &real, &translated);
-    if (real.empty()) return;
-    g_java_io_fs_total.fetch_add(1);
-    if (translated) g_java_io_fs_translated.fetch_add(1);
-    int r;
-    do {
-        r = (real_mkdir != nullptr) ? real_mkdir(real.c_str(), static_cast<mode_t>(mode))
-                                    : ::mkdir(real.c_str(), static_cast<mode_t>(mode));
-    } while (r == -1 && errno == EINTR);
-    if (r == -1) {
-        int err = errno;
-        g_java_io_fs_fail.fetch_add(1);
-        java_io_record("mkdir", real.c_str(), err, mode);
-        java_io_throw_errno(env, "mkdir", err, real.c_str());
-    }
-}
 
-static void hooked_java_linux_unlink(JNIEnv* env, jclass, jstring path) {
-    if (path == nullptr) { java_io_throw_npe(env, "pathname == null"); return; }
-    std::string real;
-    bool translated = false;
-    java_io_resolve(env, path, &real, &translated);
-    if (real.empty()) return;
-    g_java_io_fs_total.fetch_add(1);
-    if (translated) g_java_io_fs_translated.fetch_add(1);
-    int r;
-    do {
-        r = (real_unlink != nullptr) ? real_unlink(real.c_str()) : ::unlink(real.c_str());
-    } while (r == -1 && errno == EINTR);
-    if (r == -1) {
-        int err = errno;
-        g_java_io_fs_fail.fetch_add(1);
-        java_io_record("unlink", real.c_str(), err, 0);
-        java_io_throw_errno(env, "unlink", err, real.c_str());
-    }
-}
 
-static void hooked_java_linux_rename(JNIEnv* env, jclass, jstring oldPath, jstring newPath) {
-    if (oldPath == nullptr || newPath == nullptr) {
-        java_io_throw_npe(env, "oldPath/newPath == null");
-        return;
-    }
-    std::string realOld, realNew;
-    bool tOld = false, tNew = false;
-    java_io_resolve(env, oldPath, &realOld, &tOld);
-    java_io_resolve(env, newPath, &realNew, &tNew);
-    if (realOld.empty() || realNew.empty()) return;
-    g_java_io_fs_total.fetch_add(1);
-    if (tOld || tNew) g_java_io_fs_translated.fetch_add(1);
-    int r;
-    do {
-        r = (real_rename != nullptr) ? real_rename(realOld.c_str(), realNew.c_str())
-                                     : ::rename(realOld.c_str(), realNew.c_str());
-    } while (r == -1 && errno == EINTR);
-    if (r == -1) {
-        int err = errno;
-        g_java_io_fs_fail.fetch_add(1);
-        java_io_record("rename", realOld.c_str(), err, 0);
-        java_io_throw_errno(env, "rename", err, realOld.c_str());
-    }
-}
 
 /*
  * ===== java.io.UnixFileSystem 的 native 方法（File 的真正底层） =====
@@ -5235,34 +4901,8 @@ static void hooked_java_linux_rename(JNIEnv* env, jclass, jstring oldPath, jstri
  * 真正想看的 guest 文件访问反而看不到 —— 实测过：整页都是
  * `JavaIo open: .../debug-trace.log (flags=0x441)`。
  */
-static bool marker_list_hit(const std::string& p, const char* const* arr, size_t n) {
-    for (size_t i = 0; i < n; ++i) {
-        const char* m = arr[i];
-        if (m != nullptr && p.find(m) != std::string::npos) return true;
-    }
-    return false;
-}
 
-static bool is_container_diag_path(const std::string& p) {
-    return marker_list_hit(p, kDiagMarkersShared, sizeof(kDiagMarkersShared) / sizeof(kDiagMarkersShared[0])) ||
-           marker_list_hit(p, kDiagMarkersKotlinOnly, sizeof(kDiagMarkersKotlinOnly) / sizeof(kDiagMarkersKotlinOnly[0])) ||
-           marker_list_hit(p, kDiagMarkersCppOnly, sizeof(kDiagMarkersCppOnly) / sizeof(kDiagMarkersCppOnly[0]));
-}
 
-static jstring ufs_get_path(JNIEnv* env, jobject file) {
-    if (file == nullptr) return nullptr;
-    jclass fileCls = env->GetObjectClass(file);
-    if (fileCls == nullptr) return nullptr;
-    jmethodID getPath = env->GetMethodID(fileCls, "getPath", "()Ljava/lang/String;");
-    env->DeleteLocalRef(fileCls);
-    if (getPath == nullptr) {
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        return nullptr;
-    }
-    jstring p = static_cast<jstring>(env->CallObjectMethod(file, getPath));
-    if (env->ExceptionCheck()) { env->ExceptionClear(); return nullptr; }
-    return p;
-}
 
 /* File.listFiles() 的底层：列目录，返回文件名数组（不含路径） */
 /*
@@ -5276,116 +4916,10 @@ static jstring ufs_get_path(JNIEnv* env, jobject file) {
  * stat 会落到宿主文件系统（沙箱里没有该文件）-> st_size = 0
  * -> 应用按「长度必须大于 0」过滤 -> 文件明明在，列表却是空的。
  */
-static jobject java_io_make_struct_stat(JNIEnv* env, const struct stat& st) {
-    jclass statCls = find_class_via_forname(env, "android/system/StructStat");
-    if (statCls == nullptr) return nullptr;
-    jmethodID statCtor = env->GetMethodID(
-        statCls, "<init>",
-        "(JJIJIIJJLandroid/system/StructTimespec;Landroid/system/StructTimespec;"
-        "Landroid/system/StructTimespec;JJ)V");
-    if (statCtor == nullptr) {
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        env->DeleteLocalRef(statCls);
-        return nullptr;
-    }
-
-    jclass tsCls = find_class_via_forname(env, "android/system/StructTimespec");
-    jmethodID tsCtor = (tsCls != nullptr) ? env->GetMethodID(tsCls, "<init>", "(JJ)V") : nullptr;
-    if (tsCtor == nullptr && env->ExceptionCheck()) env->ExceptionClear();
-
-    jobject atim = nullptr, mtim = nullptr, ctim = nullptr;
-    if (tsCls != nullptr && tsCtor != nullptr) {
-        atim = env->NewObject(tsCls, tsCtor,
-                              static_cast<jlong>(st.st_atim.tv_sec),
-                              static_cast<jlong>(st.st_atim.tv_nsec));
-        mtim = env->NewObject(tsCls, tsCtor,
-                              static_cast<jlong>(st.st_mtim.tv_sec),
-                              static_cast<jlong>(st.st_mtim.tv_nsec));
-        ctim = env->NewObject(tsCls, tsCtor,
-                              static_cast<jlong>(st.st_ctim.tv_sec),
-                              static_cast<jlong>(st.st_ctim.tv_nsec));
-    }
-
-    jobject out = env->NewObject(
-        statCls, statCtor,
-        static_cast<jlong>(st.st_dev), static_cast<jlong>(st.st_ino),
-        static_cast<jint>(st.st_mode), static_cast<jlong>(st.st_nlink),
-        static_cast<jint>(st.st_uid), static_cast<jint>(st.st_gid),
-        static_cast<jlong>(st.st_rdev), static_cast<jlong>(st.st_size),
-        atim, mtim, ctim,
-        static_cast<jlong>(st.st_blksize), static_cast<jlong>(st.st_blocks));
-
-    if (atim != nullptr) env->DeleteLocalRef(atim);
-    if (mtim != nullptr) env->DeleteLocalRef(mtim);
-    if (ctim != nullptr) env->DeleteLocalRef(ctim);
-    if (tsCls != nullptr) env->DeleteLocalRef(tsCls);
-    env->DeleteLocalRef(statCls);
-    return out;
-}
 
 /* Libcore.os.stat / lstat 的统一实现；followSymlink 区分两者。 */
-static jobject java_io_stat_impl(JNIEnv* env, jstring jpath, int mode) {
-    if (jpath == nullptr) {
-        java_io_throw_npe(env, "path == null");
-        return nullptr;
-    }
-    std::string real;
-    bool translated = false;
-    java_io_resolve(env, jpath, &real, &translated);
-    if (real.empty()) {
-        java_io_throw_errno(env, "stat", EINVAL, "");
-        return nullptr;
-    }
-
-    g_java_io_fs_total.fetch_add(1);
-    if (translated) g_java_io_fs_translated.fetch_add(1);
-
-    struct stat st;
-    int r;
-    do {
-        if (mode == 0 && real_lstat != nullptr) {
-            r = real_lstat(real.c_str(), &st);
-        } else if (real_stat != nullptr) {
-            r = real_stat(real.c_str(), &st);
-        } else {
-            r = ::stat(real.c_str(), &st);
-        }
-    } while (r == -1 && errno == EINTR);
-
-    if (r == -1) {
-        int err = errno;
-        g_java_io_fs_fail.fetch_add(1);
-        java_io_record("stat", real.c_str(), err, 0);
-        java_io_throw_errno(env, "stat", err, real.c_str());
-        return nullptr;
-    }
-
-    jobject obj = java_io_make_struct_stat(env, st);
-    if (obj != nullptr) {
-        LOGI("ufs-alias stat%s: %s -> size=%lld mode=0%o", translated ? " [xlat]" : "",
-             real.c_str(), static_cast<long long>(st.st_size),
-             static_cast<unsigned>(st.st_mode & 07777));
-    } else {
-        LOGE("stat: makeStructStat failed for %s", real.c_str());
-    }
-    return obj;
-}
 
 /* 从 java.io.FileDescriptor 取原始 fd（字段是 private int descriptor）。 */
-static int java_io_get_fd(JNIEnv* env, jobject jfd) {
-    if (jfd == nullptr) return -1;
-    jclass cls = env->GetObjectClass(jfd);
-    if (cls == nullptr) return -1;
-    jfieldID fid = env->GetFieldID(cls, "descriptor", "I");
-    if (fid == nullptr) {
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        env->DeleteLocalRef(cls);
-        return -1;
-    }
-    jint fd = env->GetIntField(jfd, fid);
-    env->DeleteLocalRef(cls);
-    return static_cast<int>(fd);
-}
 
 /*
  * Libcore.os.fstat(FileDescriptor) -> StructStat
@@ -5396,35 +4930,6 @@ static int java_io_get_fd(JNIEnv* env, jobject jfd) {
  * 有些调用方会先 stat 路径再 fstat 交叉验证。
  * 这里实现它是为了让「返回宿主形态路径」后整条链没有缺口。
  */
-static jobject hooked_java_linux_fstat(JNIEnv* env, jclass, jobject jfd) {
-    int fd = java_io_get_fd(env, jfd);
-    if (fd < 0) {
-        java_io_throw_errno(env, "fstat", EBADF, "");
-        return nullptr;
-    }
-    g_java_io_fs_total.fetch_add(1);
-
-    struct stat st;
-    int r;
-    do {
-        r = ::fstat(fd, &st);
-    } while (r == -1 && errno == EINTR);
-
-    if (r == -1) {
-        int err = errno;
-        g_java_io_fs_fail.fetch_add(1);
-        java_io_record("fstat", "(fd)", err, 0);
-        java_io_throw_errno(env, "fstat", err, "");
-        return nullptr;
-    }
-    jobject obj = java_io_make_struct_stat(env, st);
-    if (obj != nullptr) {
-        LOGI("ufs-alias fstat: fd=%d -> size=%lld mode=0%o", fd,
-             static_cast<long long>(st.st_size),
-             static_cast<unsigned>(st.st_mode & 07777));
-    }
-    return obj;
-}
 
 /*
  * UnixFileSystem.canonicalize0(String, boolean) -> String
@@ -5444,228 +4949,17 @@ static jobject hooked_java_linux_fstat(JNIEnv* env, jclass, jobject jfd) {
  * 因此这里返回「规范化后的合成路径」：看起来与 realpath 结果同形，实际不存在，
  * 且绝不把沙箱路径泄露出去。
  */
-static std::string canonicalize_logically(const std::string& p) {
-    if (p.empty() || p[0] != '/') return p;   // 相对路径原样返回
-    std::vector<std::string> segs;
-    size_t i = 1;
-    while (i <= p.size()) {
-        size_t j = p.find('/', i);
-        std::string seg = p.substr(i, (j == std::string::npos ? p.size() : j) - i);
-        if (seg == "." || seg.empty()) {
-            // 跳过
-        } else if (seg == "..") {
-            if (!segs.empty()) segs.pop_back();
-        } else {
-            segs.push_back(seg);
-        }
-        if (j == std::string::npos) break;
-        i = j + 1;
-    }
-    std::string out;
-    for (const auto& s : segs) {
-        out += "/";
-        out += s;
-    }
-    return out.empty() ? std::string("/") : out;
-}
 
 
-static jstring hooked_ufs_canonicalize0(JNIEnv* env, jclass, jstring jpath, jboolean /*ignore*/) {
-    if (jpath == nullptr) return nullptr;
-
-    // 先拿「未翻译的原始输入」—— 合成路径要原样返回它的规范化形式。
-    const char* rawChars = env->GetStringUTFChars(jpath, nullptr);
-    if (rawChars == nullptr) return nullptr;
-    std::string raw(rawChars);
-    env->ReleaseStringUTFChars(jpath, rawChars);
-
-    std::string real;
-    bool translated = false;
-    java_io_resolve(env, jpath, &real, &translated);
-    if (real.empty()) return jpath;
-
-    g_java_io_fs_total.fetch_add(1);
-    if (translated) g_java_io_fs_translated.fetch_add(1);
-
-    if (translated) {
-        // 合成路径分支：**绝不返回沙箱路径，也不抛异常**。
-        //
-        // 两条都不能做：
-        //   * 返回 realpath 结果 -> 那是 <sandbox>/... 直接暴露沙箱
-        //   * 失败抛 IOException   -> StorageManager.fixupAppDir 等调用方会报错
-        //     （实测日志：Failed to get canonical path for
-        //       /storage/emulated/0/Android/data/com.nextvm.app/files/logs）
-        //
-        // 返回「逻辑规范化后的原始路径」：与 realpath 结果同形、实际不存在、不泄露。
-        std::string canonical = canonicalize_logically(raw);
-        LOGI("ufs-alias canonicalize0 [synth]: %s -> %s", raw.c_str(), canonical.c_str());
-        return env->NewStringUTF(canonical.c_str());
-    }
-
-    // 非合成路径：保持 AOSP 语义（realpath 失败抛 IOException）
-    char buf[PATH_MAX];
-    const char* got = ::realpath(real.c_str(), buf);
-    if (got == nullptr) {
-        int err = errno;
-        g_java_io_fs_fail.fetch_add(1);
-        java_io_record("canonicalize0", real.c_str(), err, 0);
-        java_io_throw_ioexception(env, real.c_str(), err);
-        return nullptr;
-    }
-    return env->NewStringUTF(buf);
-}
 
 
-static jobject hooked_java_linux_stat(JNIEnv* env, jclass, jstring jpath) {
-    return java_io_stat_impl(env, jpath, 1);   // 跟随符号链接
-}
-
-static jobject hooked_java_linux_lstat(JNIEnv* env, jclass, jstring jpath) {
-    return java_io_stat_impl(env, jpath, 0);   // 不跟随
-}
 
 
-static jobjectArray hooked_ufs_list0(JNIEnv* env, jclass, jobject file) {
-    jstring jpath = ufs_get_path(env, file);
-    if (jpath == nullptr) return nullptr;
 
-    std::string real;
-    bool translated = false;
-    java_io_resolve(env, jpath, &real, &translated);
-    env->DeleteLocalRef(jpath);
-    if (real.empty()) return nullptr;
-
-    g_java_io_fs_total.fetch_add(1);
-    if (translated) g_java_io_fs_translated.fetch_add(1);
-
-    DIR* d = (real_opendir != nullptr) ? real_opendir(real.c_str()) : ::opendir(real.c_str());
-    if (d == nullptr) {
-        int err = errno;
-        g_java_io_fs_fail.fetch_add(1);
-        java_io_record("list0", real.c_str(), err, 0);
-        // AOSP 的 list0 失败返回 null（File.list/listFiles 随后返回 null）
-        return nullptr;
-    }
-
-    std::vector<std::string> names;
-    for (;;) {
-        errno = 0;
-        struct dirent64* e = readdir64(d);   // AOSP 用 readdir64；用 readdir 会在 64 位上有 ABI 不匹配
-        if (e == nullptr) {
-            // readdir 返回 null 有两种情况：遍历结束（errno 不动/为 0），或出错。
-            // 旧实现直接 break，把错误当成「目录为空」—— 这是「文件在但列表空」的
-            // 一个可疑根因，所以这里必须把 errno 打出来。
-            if (errno != 0) {
-                int rd_err = errno;
-                LOGE("ufs list0: readdir err=%d (%s) on %s", rd_err, strerror(rd_err), real.c_str());
-                g_java_io_fs_fail.fetch_add(1);
-                java_io_record("list0", real.c_str(), rd_err, 0);
-            }
-            break;
-        }
-        const char* n = e->d_name;
-        if (n == nullptr) continue;
-        if (strcmp(n, ".") == 0 || strcmp(n, "..") == 0) continue;
-        names.emplace_back(n);
-    }
-    closedir(d);
-
-    jclass strCls = env->FindClass("java/lang/String");
-    if (strCls == nullptr) {
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        return nullptr;
-    }
-    jobjectArray arr = env->NewObjectArray(static_cast<jsize>(names.size()), strCls, nullptr);
-    env->DeleteLocalRef(strCls);
-    if (arr == nullptr) return nullptr;
-    for (size_t k = 0; k < names.size(); ++k) {
-        jstring s = env->NewStringUTF(names[k].c_str());
-        if (s != nullptr) {
-            env->SetObjectArrayElement(arr, static_cast<jsize>(k), s);
-            env->DeleteLocalRef(s);
-        }
-    }
-    if (translated) java_io_record("list0", real.c_str(), 0, 0);
-    // 诊断：list0 是 File.listFiles 的唯一入口，必须能看到它拿到的路径和结果数。
-    // 之前 java_io_record 只记「命中翻译」与「失败」，成功的 list0 完全不可见，
-    // 导致「via 看不见离线页面」无法区分是「没列举」还是「列举为空」。
-    LOGI("ufs list0%s: %s -> %zu entries%s", translated ? " [xlat]" : "",
-         real.c_str(), names.size(), names.empty() ? " (EMPTY)" : "");
-    return arr;
-}
 
 /* File.mkdir/mkdirs 的底层：只建最后一级，父目录不存在则失败返回 false */
-static jboolean hooked_ufs_createDirectory0(JNIEnv* env, jclass, jobject file) {
-    jstring jpath = ufs_get_path(env, file);
-    if (jpath == nullptr) return JNI_FALSE;
-
-    std::string real;
-    bool translated = false;
-    java_io_resolve(env, jpath, &real, &translated);
-    env->DeleteLocalRef(jpath);
-    if (real.empty()) return JNI_FALSE;
-
-    g_java_io_fs_total.fetch_add(1);
-    if (translated) g_java_io_fs_translated.fetch_add(1);
-
-    int r;
-    do {
-        // AOSP: UnixFileSystem_md.c 用 mkdir(path, 0777)；umask 会再裁剪
-        r = (real_mkdir != nullptr) ? real_mkdir(real.c_str(), 0777)
-                                    : ::mkdir(real.c_str(), 0777);
-    } while (r == -1 && errno == EINTR);
-
-    if (r == -1) {
-        int err = errno;
-        g_java_io_fs_fail.fetch_add(1);
-        java_io_record("createDirectory0", real.c_str(), err, 0);
-        return JNI_FALSE;   // AOSP: 失败返回 false，不抛异常
-    }
-    if (translated) java_io_record("createDirectory0", real.c_str(), 0, 0);
-    return JNI_TRUE;
-}
 
 /* File.createNewFile 的底层 */
-static jboolean hooked_ufs_createFileExclusively0(JNIEnv* env, jclass, jstring jpath) {
-    if (jpath == nullptr) return JNI_FALSE;
-    std::string real;
-    bool translated = false;
-    java_io_resolve(env, jpath, &real, &translated);
-    if (real.empty()) return JNI_FALSE;
-
-    // AOSP: if (strcmp(path, "/")) —— 根目录直接跳过，不尝试创建
-    if (real == "/") return JNI_FALSE;
-
-    g_java_io_fs_total.fetch_add(1);
-    if (translated) g_java_io_fs_translated.fetch_add(1);
-
-    int fd;
-    do {
-        fd = ::open(real.c_str(), O_RDWR | O_CREAT | O_EXCL, 0666);
-    } while (fd == -1 && errno == EINTR);
-
-    if (fd == -1) {
-        int err = errno;
-        g_java_io_fs_fail.fetch_add(1);
-        java_io_record("createFileExclusively0", real.c_str(), err, 0);
-        // AOSP: if (errno != EEXIST) JNU_ThrowIOExceptionWithLastError
-        // 即 EEXIST 静默返回 false，其余失败要抛 IOException
-        if (err != EEXIST) {
-            java_io_throw_ioexception(env, real.c_str(), err);
-        }
-        return JNI_FALSE;
-    }
-    // AOSP: if (close(fd) == -1) JNU_ThrowIOExceptionWithLastError
-    if (::close(fd) == -1) {
-        int err = errno;
-        g_java_io_fs_fail.fetch_add(1);
-        java_io_record("createFileExclusively0", real.c_str(), err, 0);
-        java_io_throw_ioexception(env, real.c_str(), err);
-        return JNI_FALSE;
-    }
-    if (translated) java_io_record("createFileExclusively0", real.c_str(), 0, 0);
-    return JNI_TRUE;
-}
 
 /*
  * File.exists() / isFile() / isDirectory() / canRead() / canWrite() 全部走这个方法。
@@ -5678,260 +4972,24 @@ static jboolean hooked_ufs_createFileExclusively0(JNIEnv* env, jclass, jstring j
  *   （注意：AOSP 的这个方法不返回 BA_HIDDEN）
  * 失败返回 0（不抛异常）。
  */
-static jint hooked_ufs_getBooleanAttributes0(JNIEnv* env, jclass, jstring jpath) {
-    if (jpath == nullptr) return 0;
-    std::string real;
-    bool translated = false;
-    java_io_resolve(env, jpath, &real, &translated);
-    if (real.empty()) return 0;
-
-    g_java_io_fs_total.fetch_add(1);
-    if (translated) g_java_io_fs_translated.fetch_add(1);
-
-    struct stat st;
-    int r;
-    do {
-        r = (real_stat != nullptr) ? real_stat(real.c_str(), &st) : ::stat(real.c_str(), &st);
-    } while (r == -1 && errno == EINTR);
-
-    if (r == -1) {
-        int err = errno;
-        // ENOENT / ENOTDIR 是"正常的不存在"，不算失败，也别刷环形缓冲
-        if (err != ENOENT && err != ENOTDIR) {
-            g_java_io_fs_fail.fetch_add(1);
-            java_io_record("getBooleanAttributes0", real.c_str(), err, 0);
-        }
-        return 0;
-    }
-
-    int attrs = 0x01;                                   // BA_EXISTS
-    if (S_ISREG(st.st_mode)) attrs |= 0x02;              // BA_REGULAR
-    if (S_ISDIR(st.st_mode)) attrs |= 0x04;              // BA_DIRECTORY
-    // AOSP 的 getBooleanAttributes0 只返回 EXISTS | REGULAR | DIRECTORY，
-    // 不返回 BA_HIDDEN —— File.isHidden() 在 Java 层用 getName().startsWith(".") 判断。
-    // 这里曾错误地加了 0x08，会让 File.isHidden() 看到错误结果。
-    if (translated) java_io_record("getBooleanAttributes0", real.c_str(), 0, attrs);
-    return static_cast<jint>(attrs);
-}
 /*
  * File.lastModified() —— AOSP: stat64 成功时返回 st_mtim.tv_sec*1000 + tv_nsec/1000000（毫秒）
  * 失败返回 0。
  */
-static jlong hooked_ufs_getLastModifiedTime0(JNIEnv* env, jclass, jobject file) {
-    jstring jpath = ufs_get_path(env, file);
-    if (jpath == nullptr) return 0;
-    std::string real;
-    bool translated = false;
-    java_io_resolve(env, jpath, &real, &translated);
-    env->DeleteLocalRef(jpath);
-    if (real.empty()) return 0;
-
-    g_java_io_fs_total.fetch_add(1);
-    if (translated) g_java_io_fs_translated.fetch_add(1);
-
-    struct stat st;
-    int r;
-    do {
-        r = (real_stat != nullptr) ? real_stat(real.c_str(), &st) : ::stat(real.c_str(), &st);
-    } while (r == -1 && errno == EINTR);
-
-    if (r == -1) {
-        return 0;   // AOSP: 失败返回 0，不抛
-    }
-    jlong ms = static_cast<jlong>(st.st_mtim.tv_sec) * 1000
-             + static_cast<jlong>(st.st_mtim.tv_nsec) / 1000000;
-    if (translated) java_io_record("getLastModifiedTime0", real.c_str(), 0, 0);
-    return ms;
-}
 
 /*
  * File.setLastModified(time) —— AOSP: 先 stat 取 atime，再用 utimes 设 mtime（毫秒转微秒）。
  * 失败返回 false。
  */
-static jboolean hooked_ufs_setLastModifiedTime0(JNIEnv* env, jclass, jobject file, jlong time) {
-    jstring jpath = ufs_get_path(env, file);
-    if (jpath == nullptr) return JNI_FALSE;
-    std::string real;
-    bool translated = false;
-    java_io_resolve(env, jpath, &real, &translated);
-    env->DeleteLocalRef(jpath);
-    if (real.empty()) return JNI_FALSE;
-
-    g_java_io_fs_total.fetch_add(1);
-    if (translated) g_java_io_fs_translated.fetch_add(1);
-
-    struct stat st;
-    if ((real_stat != nullptr ? real_stat(real.c_str(), &st) : ::stat(real.c_str(), &st)) != 0) {
-        return JNI_FALSE;
-    }
-    struct timeval tv[2];
-    tv[0].tv_sec = st.st_atim.tv_sec;          // 保留 atime
-    tv[0].tv_usec = st.st_atim.tv_nsec / 1000;
-    tv[1].tv_sec = static_cast<time_t>(time / 1000);
-    tv[1].tv_usec = static_cast<suseconds_t>((time % 1000) * 1000);
-    if (::utimes(real.c_str(), tv) != 0) {
-        g_java_io_fs_fail.fetch_add(1);
-        java_io_record("setLastModifiedTime0", real.c_str(), errno, 0);
-        return JNI_FALSE;
-    }
-    if (translated) java_io_record("setLastModifiedTime0", real.c_str(), 0, 0);
-    return JNI_TRUE;
-}
 
 /*
  * File.setReadOnly() —— AOSP: stat 取 mode，chmod 去掉所有写位。
  */
-static jboolean hooked_ufs_setReadOnly0(JNIEnv* env, jclass, jobject file) {
-    jstring jpath = ufs_get_path(env, file);
-    if (jpath == nullptr) return JNI_FALSE;
-    std::string real;
-    bool translated = false;
-    java_io_resolve(env, jpath, &real, &translated);
-    env->DeleteLocalRef(jpath);
-    if (real.empty()) return JNI_FALSE;
-
-    g_java_io_fs_total.fetch_add(1);
-    if (translated) g_java_io_fs_translated.fetch_add(1);
-
-    struct stat st;
-    if ((real_stat != nullptr ? real_stat(real.c_str(), &st) : ::stat(real.c_str(), &st)) != 0) {
-        return JNI_FALSE;
-    }
-    mode_t mode = st.st_mode & ~(S_IWUSR | S_IWGRP | S_IWOTH);
-    if (::chmod(real.c_str(), mode) != 0) {
-        g_java_io_fs_fail.fetch_add(1);
-        java_io_record("setReadOnly0", real.c_str(), errno, 0);
-        return JNI_FALSE;
-    }
-    if (translated) java_io_record("setReadOnly0", real.c_str(), 0, 0);
-    return JNI_TRUE;
-}
 
 
 
 
 
-static bool install_java_io_hooks(JNIEnv* env, bool translate) {
-    java_io_ensure_real();
-    g_java_io_translate.store(translate);
-
-    jclass cls = env->FindClass("libcore/io/Linux");
-    if (cls == nullptr) {
-        LOGE("installJavaIoHooks: cannot find libcore/io/Linux");
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        return false;
-    }
-
-    JNINativeMethod methods[] = {
-        {const_cast<char*>("open"),
-         const_cast<char*>("(Ljava/lang/String;II)Ljava/io/FileDescriptor;"),
-         reinterpret_cast<void*>(hooked_java_linux_open)},
-        {const_cast<char*>("access"),
-         const_cast<char*>("(Ljava/lang/String;I)Z"),
-         reinterpret_cast<void*>(hooked_java_linux_access)},
-        // Java 层文件系统写/列举（系统库不在 GOT patch 范围，只能在这里拦）
-        {const_cast<char*>("mkdir"),
-         const_cast<char*>("(Ljava/lang/String;I)V"),
-         reinterpret_cast<void*>(hooked_java_linux_mkdir)},
-        {const_cast<char*>("unlink"),
-         const_cast<char*>("(Ljava/lang/String;)V"),
-         reinterpret_cast<void*>(hooked_java_linux_unlink)},
-        {const_cast<char*>("rename"),
-         const_cast<char*>("(Ljava/lang/String;Ljava/lang/String;)V"),
-         reinterpret_cast<void*>(hooked_java_linux_rename)},
-        {const_cast<char*>("stat"),
-         const_cast<char*>("(Ljava/lang/String;)Landroid/system/StructStat;"),
-         reinterpret_cast<void*>(hooked_java_linux_stat)},
-        {const_cast<char*>("lstat"),
-         const_cast<char*>("(Ljava/lang/String;)Landroid/system/StructStat;"),
-         reinterpret_cast<void*>(hooked_java_linux_lstat)},
-        {const_cast<char*>("fstat"),
-         const_cast<char*>("(Ljava/io/FileDescriptor;)Landroid/system/StructStat;"),
-         reinterpret_cast<void*>(hooked_java_linux_fstat)},
-    };
-
-    // 逐个注册：批量 RegisterNatives 是全或无，失败时无法定位是哪个方法/什么异常。
-    // 任何一个失败都打出来（含 ExceptionDescribe），并继续注册其余方法。
-    const int kMethodCount = static_cast<int>(sizeof(methods) / sizeof(methods[0]));
-    int registered = 0;
-    for (int i = 0; i < kMethodCount; ++i) {
-        jint one = env->RegisterNatives(cls, &methods[i], 1);
-        if (one == JNI_OK) {
-            registered++;
-            LOGI("installJavaIoHooks: registered %s %s",
-                 methods[i].name, methods[i].signature);
-        } else {
-            LOGE("installJavaIoHooks: FAILED %s %s code=%d",
-                 methods[i].name, methods[i].signature, one);
-            if (env->ExceptionCheck()) {
-                env->ExceptionDescribe();
-                env->ExceptionClear();
-            }
-        }
-    }
-    LOGI("installJavaIoHooks: %d/%d registered (translate=%d)",
-         registered, kMethodCount, translate ? 1 : 0);
-    const bool allOk = (registered == kMethodCount);
-    env->DeleteLocalRef(cls);
-    // ===== java.io.UnixFileSystem：File.listFiles / mkdirs / createNewFile 的真正底层 =====
-    // 实测 dexdump：这三个都是 native 方法，且 File 不走 libcore.io.Linux。
-    {
-        jclass ufs = find_class_via_forname(env, "java/io/UnixFileSystem");
-        if (ufs == nullptr) {
-            LOGE("installJavaIoHooks: UnixFileSystem class not found");
-        } else {
-            JNINativeMethod ufsMethods[] = {
-                {const_cast<char*>("list0"),
-                 const_cast<char*>("(Ljava/io/File;)[Ljava/lang/String;"),
-                 reinterpret_cast<void*>(hooked_ufs_list0)},
-                {const_cast<char*>("createDirectory0"),
-                 const_cast<char*>("(Ljava/io/File;)Z"),
-                 reinterpret_cast<void*>(hooked_ufs_createDirectory0)},
-                {const_cast<char*>("createFileExclusively0"),
-                 const_cast<char*>("(Ljava/lang/String;)Z"),
-                 reinterpret_cast<void*>(hooked_ufs_createFileExclusively0)},
-                {const_cast<char*>("getBooleanAttributes0"),
-                 const_cast<char*>("(Ljava/lang/String;)I"),
-                 reinterpret_cast<void*>(hooked_ufs_getBooleanAttributes0)},
-                {const_cast<char*>("getLastModifiedTime0"),
-                 const_cast<char*>("(Ljava/io/File;)J"),
-                 reinterpret_cast<void*>(hooked_ufs_getLastModifiedTime0)},
-                {const_cast<char*>("setLastModifiedTime0"),
-                 const_cast<char*>("(Ljava/io/File;J)Z"),
-                 reinterpret_cast<void*>(hooked_ufs_setLastModifiedTime0)},
-                {const_cast<char*>("setReadOnly0"),
-                 const_cast<char*>("(Ljava/io/File;)Z"),
-                 reinterpret_cast<void*>(hooked_ufs_setReadOnly0)},
-                {const_cast<char*>("canonicalize0"),
-                 const_cast<char*>("(Ljava/lang/String;Z)Ljava/lang/String;"),
-                 reinterpret_cast<void*>(hooked_ufs_canonicalize0)},
-            };
-            const int n = static_cast<int>(sizeof(ufsMethods) / sizeof(ufsMethods[0]));
-            for (int i = 0; i < n; ++i) {
-                jint one = env->RegisterNatives(ufs, &ufsMethods[i], 1);
-                if (one == JNI_OK) {
-                    LOGI("installJavaIoHooks: ufs registered %s %s",
-                         ufsMethods[i].name, ufsMethods[i].signature);
-                } else {
-                    LOGE("installJavaIoHooks: ufs FAILED %s %s code=%d",
-                         ufsMethods[i].name, ufsMethods[i].signature, one);
-                    if (env->ExceptionCheck()) {
-                        env->ExceptionDescribe();
-                        env->ExceptionClear();
-                    }
-                }
-            }
-            env->DeleteLocalRef(ufs);
-        }
-    }
-
-    if (!allOk) {
-        LOGE("installJavaIoHooks: only %d/%d registered", registered, kMethodCount);
-        return false;
-    }
-    LOGI("installJavaIoHooks: SUCCESS (translate=%d)", translate ? 1 : 0);
-    return true;
-}
 
 /**
  * JNI bridge for NativeHookBridge.nativeInstallJavaIoHooks(translate)
