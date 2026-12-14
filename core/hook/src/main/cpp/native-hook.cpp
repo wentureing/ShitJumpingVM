@@ -47,6 +47,7 @@ constexpr int kDiagMarkerCapacity = 64;
 #include "core/lib/lib_name.h"
 #include "core/lib/observe_filter.h"
 #include "core/proc/maps_line.h"
+#include "diag/diag_api.h"
 
 namespace mapsline = nextvm::mapsline;
 // 诊断白名单（由 core/common/src/main/resources/diag_channels.tsv 生成，勿手改）
@@ -112,11 +113,7 @@ namespace mapsline = nextvm::mapsline;
 #  define MFD_CLOEXEC 0x0001U
 #endif
 
-#define LOG_TAG "NextVM-Native"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
-#define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#include "log.h"
 
 // ==================== Global State ====================
 
@@ -510,15 +507,6 @@ static int make_proc_spoof_fd(ProcSpoofKind kind, const char* src_path = nullptr
 // 仅在 NS_HOOK_OPEN_DIAG=1 的诊断构建里使用：记录"谁 open 了 wvprobe 文件"。
 // 日志用 raw syscall 写，避免递归进 hook；路径过滤用 strstr，常规 I/O 只多两次比较。
 // 运行时开关：debug.nextvm.openDiag=1（诊断后关闭；不设编译宏，避免改 CMake）
-static bool ns_open_diag_enabled() {
-    static int cached = -1;
-    if (cached < 0) {
-        char v[PROP_VALUE_MAX] = {0};
-        __system_property_get("debug.nextvm.openDiag", v);
-        cached = (v[0] == '1') ? 1 : 0;
-    }
-    return cached != 0;
-}
 
 // G3 白名单（2026-11-28）：包级 + 库级，pkg 先于 lib。配置走系统属性，逗号分隔：
 // G3 白名单由**管理器在 bind 前下发**（nativeSetLibAllow），不读系统属性。
@@ -530,100 +518,16 @@ static bool ns_open_diag_enabled() {
 // 因"白名单尚未下发"而被跳过的库：下发后由 repatch_loaded_libs() 重评
 
 // 调用方需持 g_allow_mutex
-static bool ns_lib_allow_hit_locked(const char* lib_name) {
-    if (lib_name == nullptr || g_lib_allow_libs.empty()) return false;
-    if (!g_lib_allow_pkg.empty() && g_spoofed_package_name.empty()) return false;
-    if (!g_lib_allow_pkg.empty() &&
-        !nextvm::libfilter::list_matches(g_lib_allow_pkg.c_str(),
-                                         g_spoofed_package_name.c_str()))
-        return false;
-    return nextvm::libfilter::list_matches(g_lib_allow_libs.c_str(), lib_name);
-}
 
-static bool ns_lib_allow_hit(const char* lib_name) {
-    std::lock_guard<std::mutex> lock(g_allow_mutex);
-    return ns_lib_allow_hit_locked(lib_name);
-}
 
 // 白名单是否已下发（未下发 ⇒ 完全走原四级判据，零行为变化）
-static bool ns_lib_allow_configured() {
-    std::lock_guard<std::mutex> lock(g_allow_mutex);
-    return !g_lib_allow_libs.empty();
-}
 
 // 白名单库只 patch 允许的符号（默认 open/openat），避免替换整张 PLT。
-static bool ns_allow_symbol(const char* sym_name) {
-    std::lock_guard<std::mutex> lock(g_allow_mutex);
-    if (!g_lib_allow_syms.empty())
-        return nextvm::libfilter::list_exact(g_lib_allow_syms.c_str(), sym_name);
-    return strcmp(sym_name, "open") == 0 || strcmp(sym_name, "openat") == 0;
-}
-static void diag_caller(void* ret_addr, char* buf, size_t len);
-static void wv_read_trace(const char* fn, const char* path, int fd, int err, void* caller_ret) {
-    if (path == nullptr) return;
-    if (!nextvm::observe::path_is_observe(path, "wvprobe")) return;
-    char who[128] = "?";
-    diag_caller(caller_ret, who, sizeof(who));
-    char line[640];
-    int n = snprintf(line, sizeof(line), "%s pid=%d tid=%d fd=%d err=%d who=%s path=%s\n",
-                     fn, getpid(), gettid(), fd, err, who, path);
-    if (n <= 0) return;
-    int f = static_cast<int>(syscall(SYS_openat, AT_FDCWD,
-            "/data/user/0/com.nextvm.app/files/webview-read.log",
-            O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644));
-    if (f < 0) return;
-    syscall(SYS_write, f, line, static_cast<size_t>(n));
-    syscall(SYS_close, f);
-}
 
 // ---- 深挖 libjavacore：记录它调用的 I/O 变体（2026-11-28）----
 // 开关 debug.nextvm.libcTrace=1（默认关，零开销）；只在 caller 含 libjavacore
 // 或路径含 font/system/apex 时落 files/libc-trace.log。
-static bool ns_libc_trace_enabled() {
-    static int cached = -1;
-    if (cached < 0) {
-        char v[PROP_VALUE_MAX] = {0};
-        __system_property_get("debug.nextvm.libcTrace", v);
-        cached = (v[0] == '1') ? 1 : 0;
-    }
-    return cached != 0;
-}
 
-static void ns_trace_libc_call(const char* fn, int dirfd, const char* path, int flags,
-                               int ret, int err, void* caller_ret,
-                               const char* actual = nullptr) {
-    if (!ns_libc_trace_enabled() || path == nullptr) return;
-    char who[128] = "?";
-    if (caller_ret != nullptr) diag_caller(caller_ret, who, sizeof(who));
-    const bool byJavacore = strstr(who, "libjavacore") != nullptr;
-    // 过滤：guest 数据路径也必须记录（否则无法判断"某次 open 到底有没有被翻译"）。
-    const bool interesting = byJavacore || strstr(who, "libprobe") != nullptr ||
-                             strstr(path, "font") != nullptr ||
-                             strstr(path, "/system/") != nullptr ||
-                             strstr(path, "/apex/") != nullptr ||
-                             strstr(path, "vsandbox") != nullptr ||
-                             strstr(path, "external_data") != nullptr ||
-                             strstr(path, "external_files") != nullptr ||
-                             strstr(path, "/data/data/") != nullptr ||
-                             strstr(path, "/data/user/") != nullptr;
-    if (!interesting) return;
-    // translated=1 表示路径被改写；actual 给出改写后的目标（诊断"翻译后是否可达"）。
-    const bool translated = actual != nullptr && strcmp(actual, path) != 0;
-    char line[1024];
-    int n = snprintf(line, sizeof(line),
-                     "%s dirfd=%d pid=%d tid=%d ret=%d err=%d flags=0x%x who=%s translated=%d "
-                     "path=%s actual=%s rules=%zu\n",
-                     fn, dirfd, getpid(), gettid(), ret, err, flags, who,
-                     translated ? 1 : 0, path, translated ? actual : "-",
-                     g_path_redirects.size());
-    if (n <= 0) return;
-    int f = static_cast<int>(syscall(SYS_openat, AT_FDCWD,
-            "/data/user/0/com.nextvm.app/files/libc-trace.log",
-            O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644));
-    if (f < 0) return;
-    syscall(SYS_write, f, line, static_cast<size_t>(n));
-    syscall(SYS_close, f);
-}
 
 // 只有"可能被 patch"的库才值得触发一趟 pass。
 // 系统库/容器自身在 patch_library_got 里恒 skip，为它们触发 pass 只是白跑一次全量遍历
@@ -652,7 +556,6 @@ static bool should_request_pass_for(const char* dlopen_name) {
 #ifndef RTLD_DI_LINKMAP
 #define RTLD_DI_LINKMAP 2
 #endif
-static void ns_write_diag_line(const char* file, const char* line);
 
 typedef int (*DiDlinfoFn)(void* handle, int request, void* info);
 
@@ -689,50 +592,10 @@ static void diag_probe_dlinfo(void* handle, const char* filename) {
 }
 
 // libjavacore 的 PLT I/O 符号：我们 hook 到的 vs 没 hook 到的（一次写盘）
-static std::unordered_set<std::string>& javacore_hooked_syms() {    static std::unordered_set<std::string> s;
-    return s;
-}
-static std::unordered_set<std::string>& javacore_unhooked_syms() {
-    static std::unordered_set<std::string> s;
-    return s;
-}
-static void ns_write_diag_line(const char* file, const char* line) {
-    if (file == nullptr || line == nullptr) return;
-    int f = static_cast<int>(syscall(SYS_openat, AT_FDCWD, file,
-            O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644));
-    if (f < 0) return;
-    syscall(SYS_write, f, line, strlen(line));
-    syscall(SYS_close, f);
-}
-static void javacore_dump_io_syms(const char* lib_name) {
-    if (lib_name == nullptr || strstr(lib_name, "libjavacore") == nullptr) return;
-    static bool dumped = false;
-    if (dumped) return;
-    dumped = true;
-    std::string hs, us;
-    for (const auto& s : javacore_hooked_syms()) { if (!hs.empty()) hs += ","; hs += s; }
-    for (const auto& s : javacore_unhooked_syms()) { if (!us.empty()) us += ","; us += s; }
-    std::string line = "javacore PLT I/O: hooked=[" + hs + "] unhooked=[" + us + "]\n";
-    ns_write_diag_line("/data/user/0/com.nextvm.app/files/libc-trace.log", line.c_str());
-    LOGI("%s", line.c_str());
-}
 
 // 2026-12-14：只观测不修改 —— 白名单观测库（libwebviewchromium）的调用跳过所有 translate
 // （is_path_hidden / proc spoof / redirect_path），只做 trace 并原样调用 real_*。
 // 目的：libcTrace / wv_read_trace 能看到 WebView 的 open/stat/readlink，但不改变它的行为。
-static bool ns_observe_only(void* caller_ret) {
-    // 快路径（非观测 guest）：一次 atomic load 就退出（无 dladdr、无锁）
-    if (!g_observe_armed.load(std::memory_order_relaxed)) return false;
-    if (caller_ret == nullptr) return false;
-    char who[128] = "?";
-    diag_caller(caller_ret, who, sizeof(who));
-    std::string libs;
-    {
-        std::lock_guard<std::mutex> lock(g_allow_mutex);
-        libs = g_lib_allow_libs;
-    }
-    return nextvm::observe::caller_is_observe_lib(who, libs.c_str());
-}
 
 static int hooked_open(const char* path, int flags, ...) {
     if (ns_observe_only(__builtin_return_address(0))) {
@@ -1093,100 +956,16 @@ static FILE* hooked_fopen(const char* path, const char* mode) {
 
 
 
-static long long pt_now_ms() {
-    struct timespec ts;
-    syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &ts);
-    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
 
-static bool pt_try_lock() {
-    for (int i = 0; i < 4096; i++) {
-        if (__atomic_exchange_n(&pt_lock, 1, __ATOMIC_ACQUIRE) == 0) return true;
-    }
-    return false;
-}
 
 // Returns: slot index if `name` is newly recorded, -2 if this call
 // closed the window (caller emits the summary once), else -1.
-static int pt_note_name(const char* name, long long* out_rel_ms) {
-    if (name == nullptr || name[0] == '\0') return -1;
-    if (g_spoofed_package_name.empty()) return -1;  // guest processes only
-    if (__atomic_load_n(&pt_in_trace, __ATOMIC_RELAXED) > 0) return -1;
-    if (!pt_try_lock()) return -1;
-    int result = -1;
-    long long now = pt_now_ms();
-    if (pt_t0_ms < 0) pt_t0_ms = now;
-    long long rel = now - pt_t0_ms;
-    if (!pt_window_closed) {
-        if (rel > PT_WINDOW_MS || pt_count >= PT_MAX_NAMES) {
-            pt_window_closed = 1;
-            result = -2;
-        } else {
-            bool seen = false;
-            for (int i = 0; i < pt_count; i++) {
-                if (strncmp(pt_names[i], name, PT_NAME_LEN) == 0) { seen = true; break; }
-            }
-            if (!seen) {
-                strncpy(pt_names[pt_count], name, PT_NAME_LEN - 1);
-                pt_names[pt_count][PT_NAME_LEN - 1] = '\0';
-                *out_rel_ms = rel;
-                result = pt_count++;
-            }
-        }
-    }
-    __atomic_store_n(&pt_lock, 0, __ATOMIC_RELEASE);
-    return result;
-}
 
-static void pt_emit(const char* name, long long rel_ms, const char* value, int len) {
-    __atomic_add_fetch(&pt_in_trace, 1, __ATOMIC_ACQUIRE);
-    char vbuf[49];
-    int n = 0;
-    if (value != nullptr && len > 0) {
-        n = len > 48 ? 48 : len;
-        memcpy(vbuf, value, (size_t)n);
-    }
-    vbuf[n] = '\0';
-    LOGI("PropTrace: +%lldms %s -> len=%d val=%s", rel_ms, name, len, vbuf);
-    __atomic_sub_fetch(&pt_in_trace, 1, __ATOMIC_RELEASE);
-}
 
-static void pt_emit_summary() {
-    __atomic_add_fetch(&pt_in_trace, 1, __ATOMIC_ACQUIRE);
-    LOGI("PropTrace: window closed, distinct=%d", (int)pt_count);
-    __atomic_sub_fetch(&pt_in_trace, 1, __ATOMIC_RELEASE);
-}
 
 /**
  * Hooked __system_property_get() — returns spoofed device properties.
  */
-static int hooked_system_property_get(const char* name, char* value) {
-    // PropTrace (v32): record first-seen property reads in guests.
-    long long pt_rel = 0;
-    int pt_slot = pt_note_name(name, &pt_rel);
-    if (pt_slot == -2) pt_emit_summary();
-
-    // Check if we have a spoofed value for this property
-    if (name != nullptr && !g_property_spoofs.empty()) {
-        std::string prop_name(name);
-        auto it = g_property_spoofs.find(prop_name);
-        if (it != g_property_spoofs.end()) {
-            const std::string& spoofed = it->second;
-            size_t len = spoofed.length();
-            if (len > 91) len = 91; // PROP_VALUE_MAX - 1
-            memcpy(value, spoofed.c_str(), len);
-            value[len] = '\0';
-            LOGD("property_get: %s -> %s (spoofed)", name, value);
-            if (pt_slot >= 0) pt_emit(name, pt_rel, value, static_cast<int>(len));
-            return static_cast<int>(len);
-        }
-    }
-
-    // No spoof — call real implementation
-    int r = real_system_property_get(name, value);
-    if (pt_slot >= 0) pt_emit(name, pt_rel, value, r);
-    return r;
-}
 
 /**
  * Hooked dlopen() — after a successful load, patch the GOTs of any
@@ -1351,15 +1130,6 @@ static void* hooked_loader_android_dlopen_ext(
 // gate shape as hooked_mmap, plus the g_v89_syscall flag gate, so it is
 // silent unless the v89 probe is armed. Cap 4096, then one CAP line.
 
-static void diag_caller(void* ret_addr, char* buf, size_t len) {
-    Dl_info info;
-    if (ret_addr != nullptr && dladdr(ret_addr, &info) && info.dli_fname != nullptr) {
-        const char* base = strrchr(info.dli_fname, '/');
-        snprintf(buf, len, "%s", base != nullptr ? base + 1 : info.dli_fname);
-    } else {
-        snprintf(buf, len, "?");
-    }
-}
 
 static int hooked_dl_iterate_phdr(int (*callback)(struct dl_phdr_info*, size_t, void*),
                                   void* data) {
@@ -1507,28 +1277,7 @@ static pid_t hooked_fork() {
 /* ===== 文件系统 hook 观测设施（类型与状态声明在 state.h，N-1 搬出） ===== */
 
 
-static void fs_record(const char* op, const char* from, const char* to, int err) {
-    std::lock_guard<std::mutex> guard(g_fs_recent_mu);
-    FsRecord& r = g_fs_recent_ring.next(nullptr);
-    snprintf(r.op, sizeof(r.op), "%s", op == nullptr ? "?" : op);
-    snprintf(r.from, sizeof(r.from), "%s", from == nullptr ? "" : from);
-    snprintf(r.to, sizeof(r.to), "%s", to == nullptr ? "" : to);
-    r.err = err;
-}
 
-static void fs_note(FsOpStats* st, const char* op, const char* from,
-                    const char* to, int err) {
-    st->total.fetch_add(1);
-    bool hit = (to != nullptr);
-    if (hit) st->translated.fetch_add(1);
-    if (err != 0) st->fail.fetch_add(1);
-    if (hit || err != 0) fs_record(op, from, to, err);
-    int n = ++g_fs_logs;
-    if (n <= 24) {
-        if (hit) LOGD("%s: %s -> %s%s", op, from, to, err ? " (fail)" : "");
-        else if (err) LOGD("%s: %s (fail errno=%d)", op, from, err);
-    }
-}
 
 static DIR* hooked_opendir(const char* path) {
     if (path != nullptr && strstr(path, "/proc") != nullptr) {
@@ -2814,38 +2563,7 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeGetHookStats(
 {
     (void)thiz;
     char buf[768];
-    snprintf(buf, sizeof(buf),
-             "libs=%d patched=%d applied=%d slots=%d "
-             "skipped_self=%d skipped_system=%d "
-             "skipped_self_host=%d skipped_graphics=%d skipped_syslib=%d "
-             "late_passes=%d late_libs=%d spoof=%d maps_lines=%d maps_hidden=%d "
-             "patch_merged=%d sync_patch=%d sync_slow=%d "
-             "sync_locked=%d sync_nf=%d sync_nf_dex=%d "
-             "rules=%zu diag_no_xlat=%llu patch_req=%llu patch_pass=%llu",
-             g_native_stats.libs_scanned.load(),
-             g_native_stats.libs_patched.load(),
-             g_native_stats.libs_applied.load(),
-             g_native_stats.slots_patched.load(),
-             g_native_stats.libs_skipped_self.load(),
-             g_native_stats.libs_skipped_system.load(),
-             g_native_stats.libs_skipped_self_host.load(),
-             g_native_stats.libs_skipped_graphics.load(),
-             g_native_stats.libs_skipped_syslib.load(),
-             g_native_stats.late_passes.load(),
-             g_native_stats.late_libs_added.load(),
-             g_native_stats.spoof_calls.load(),
-             g_native_stats.maps_lines.load(),
-             g_native_stats.maps_hidden.load(),
-             g_native_stats.patch_merged.load(),
-             g_native_stats.sync_patch_calls.load(),
-             g_native_stats.sync_patch_slow.load(),
-             g_native_stats.sync_miss_locked.load(),
-             g_native_stats.sync_miss_notfound.load(),
-             g_native_stats.sync_miss_dex.load(),
-             g_path_redirects.size(),
-             static_cast<unsigned long long>(g_diag_no_xlat.load()),
-             static_cast<unsigned long long>(g_patch_requests.load()),
-             static_cast<unsigned long long>(g_patch_passes.load()));
+    diag_format_hook_stats(buf, sizeof(buf));
     return env->NewStringUTF(buf);
 }
 
