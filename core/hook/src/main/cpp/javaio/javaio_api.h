@@ -11,6 +11,26 @@
 bool install_java_io_hooks(JNIEnv* env, bool translate);
 void java_io_ensure_real();
 
+// ---- javaio/linux_hooks.cpp（RegisterNatives 的 libcore.io.Linux 入口）----
+jobject hooked_java_linux_open(JNIEnv* env, jclass, jstring path, jint flags, jint mode);
+jboolean hooked_java_linux_access(JNIEnv* env, jclass, jstring path, jint mode);
+void hooked_java_linux_mkdir(JNIEnv* env, jclass, jstring path, jint mode);
+void hooked_java_linux_unlink(JNIEnv* env, jclass, jstring path);
+void hooked_java_linux_rename(JNIEnv* env, jclass, jstring oldPath, jstring newPath);
+jobject hooked_java_linux_fstat(JNIEnv* env, jclass, jobject jfd);
+jobject hooked_java_linux_stat(JNIEnv* env, jclass, jstring jpath);
+jobject hooked_java_linux_lstat(JNIEnv* env, jclass, jstring jpath);
+
+// ---- javaio/ufs_hooks.cpp（RegisterNatives 的 java.io.UnixFileSystem 入口）----
+jstring hooked_ufs_canonicalize0(JNIEnv* env, jclass, jstring jpath, jboolean ignore);
+jobjectArray hooked_ufs_list0(JNIEnv* env, jclass, jobject file);
+jboolean hooked_ufs_createDirectory0(JNIEnv* env, jclass, jobject file);
+jboolean hooked_ufs_createFileExclusively0(JNIEnv* env, jclass, jstring jpath);
+jint hooked_ufs_getBooleanAttributes0(JNIEnv* env, jclass, jstring jpath);
+jlong hooked_ufs_getLastModifiedTime0(JNIEnv* env, jclass, jobject file);
+jboolean hooked_ufs_setLastModifiedTime0(JNIEnv* env, jclass, jobject file, jlong time);
+jboolean hooked_ufs_setReadOnly0(JNIEnv* env, jclass, jobject file);
+
 jclass find_class_via_forname(JNIEnv* env, const char* slashName);
 void java_io_throw_errno(JNIEnv* env, const char* functionName, int err, const char* path);
 void java_io_throw_ioexception(JNIEnv* env, const char* path, int err);
