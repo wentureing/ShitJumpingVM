@@ -21,6 +21,7 @@
 #include <sys/socket.h>
 #include <link.h>
 #include "../state/native_state.h"
+#include "../core/proc/maps_line.h"
 
 namespace mapsline = nextvm::mapsline;
 

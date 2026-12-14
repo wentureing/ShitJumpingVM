@@ -45,6 +45,8 @@
 
 #if defined(__aarch64__)
 
+const int kScMapsCap = 768 * 1024;
+
 bool sc_path_is_maps(const char* p) {
     if (sc_streq(p, "/proc/self/maps")) return true;
     if (p[0] == '/' && p[1] == 'p' && p[2] == 'r' && p[3] == 'o' &&
