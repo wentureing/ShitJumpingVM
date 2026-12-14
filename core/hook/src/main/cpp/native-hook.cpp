@@ -36,12 +36,11 @@
 // /proc spoof 纯逻辑（路径判定 / status-stat-maps 文本变换），host 可测
 #include "core/proc_spoof.h"
 // 跨 TU 共享的类型与状态（N-1）；定义仍在本文件，声明在 state.h
-#include "state.h"
+#include "state/native_state.h"
 
 // 诊断 marker 合并数组容量（三张表之和的量级；超出会被截断，不影响正确性）
 constexpr int kDiagMarkerCapacity = 64;
 // 命中"诊断前缀豁免"的 open 次数（供 hook stats 观测）
-std::atomic<uint64_t> g_diag_no_xlat{0};
 // 库级 patch 作用域判定（N2-A 搬出）；本文件只保留日志文本与计数
 #include "core/lib_filter.h"
 // 库名匹配纯逻辑（basename / 尾匹配），host 可测
@@ -121,35 +120,24 @@ namespace mapsline = nextvm::mapsline;
 
 // ==================== Global State ====================
 
-static bool g_initialized = false;
-static bool g_hooks_installed = false;
-static std::mutex g_mutex;
 
 // Path redirection: source prefix → target prefix
-static std::unordered_map<std::string, std::string> g_path_redirects;
 // 加载监视开关（由 Kotlin 的 LibAllowDefaults.LOAD_MONITOR 经 JNI 下发）。
 // **初始 false**：首趟 nativeInit 早于 setupLibAllow，若初始为 true，
 // libart/libdl 的槽会在"配置尚未下发"时就被打上，之后关开关也撤不回来（A/B 失效）。
-static std::atomic<bool> g_load_monitor{false};
 
 // Property spoofing: property name → spoofed value
-static std::unordered_map<std::string, std::string> g_property_spoofs;
 
 // Hidden paths: paths that should appear non-existent
-static std::unordered_set<std::string> g_hidden_paths;
 
 // ==================== 关键过程统计（插桩） ====================
 // 类型 NativeHookStats 与 g_native_stats 的声明在 state.h（N-1 搬出）
-NativeHookStats g_native_stats;
 
 // /proc/self spoofing
-static int g_spoofed_pid = -1;
-static std::string g_spoofed_package_name;
 // v86 (diagnostic only, launch112): set in nativeSpoofProcSelf when the
 // sc-maps-real flag file exists and the guest is CM. When true,
 // build_spoofed_maps() returns the REAL maps instead of the rewritten
 // view. The flag file is removed after the round; default false.
-static bool g_v86_maps_real = false;
 
 // v87 (diagnostic only, Tier 1 mmap probe): g_v87_probe_all is set in
 // nativeSpoofProcSelf when the sc-mmap-probe flag file exists (any
@@ -159,9 +147,6 @@ static bool g_v86_maps_real = false;
 // process death. The mmap gate is: window open AND (CM guest OR probe
 // flag) AND anonymous (fd == -1, MAP_ANONYMOUS) AND PROT_EXEC AND
 // length in [512KB, 1MB].
-static bool g_v87_probe_all = false;
-static std::atomic<bool> g_v87_window_open{false};
-static std::atomic<int> g_v87_mmap_logged{0};
 
 // v89 (diagnostic only, launch115): own window flag. CM path mirrors v87
 // (DexHelper/dexjni link-map entry); probe-all (noise) path opens on the
@@ -169,17 +154,14 @@ static std::atomic<int> g_v87_mmap_logged{0};
 // handler and hooked_mprotect both gate on this flag AND g_v89_syscall
 // (flag file files/sc-mmap-syscall, read in sc_arm), so without the flag
 // v89 code exists in the binary but never executes.
-static std::atomic<bool> g_v89_window_open{false};
 
 // v89 arm switch (global so both the hook scope and the seccomp scope
 // see it): true iff files/sc-mmap-syscall existed at sc_arm time.
-bool g_v89_syscall = false;
 
 // v90 (diagnostic only, launch116): BSS probe arm switch, same shape
 // as g_v89_syscall: true iff files/sc-bss-probe existed at sc_arm
 // time. The callback gates on this flag at use time, so without the
 // flag the v90 code exists in the binary but never executes.
-bool g_v90_bss_probe = false;
 
 // v91 (diagnostic only, launch117): NOTIF pread existence probe +
 // supervisor maps snapshot, same shape as g_v89_syscall/g_v90_bss_probe:
@@ -189,16 +171,12 @@ bool g_v90_bss_probe = false;
 // /proc/self/maps opened in sc_arm BEFORE the filter is installed
 // (the supervisor thread's own openat would trap once the filter is
 // live); snapshots lseek+read it (read is not in the trap set).
-bool g_v91_probe = false;
-int g_sc_maps_fd = -1;
-bool g_v92_probe = false;
 
 // v106 diagnostic safety: the CM guest installs its own fault handlers and
 // the old SEGV witness re-installed/chained over them. That made a real
 // Bitmap/Parcel fault recurse through the witness and hide the original
 // tombstone. The witness and signal-channel interception are now opt-in
 // through files/sc-enable-fault-witness.
-bool g_sc_fault_witness = false;
 
 // v57: while true, /proc/self spoofing is suspended and hooked readers
 // get the real content. Opened around the CM guest's bind: the SecNeo
@@ -206,51 +184,13 @@ bool g_sc_fault_witness = false;
 // in its constructor to resolve libc symbols (sscanf) and locate its
 // own image; the spoofed maps silently abort its registration chain,
 // leaving every H.* native unregistered.
-static std::atomic<bool> g_proc_spoof_suspended{false};
 
 // Host package data dir prefix
-static std::string g_host_data_prefix;
 
 // Virtual data root
-static std::string g_virtual_data_root;
 
 // ==================== Original Function Pointers ====================
 
-typedef int (*orig_open_t)(const char*, int, ...);
-typedef int (*orig_openat_t)(int, const char*, int, ...);
-typedef int (*orig_access_t)(const char*, int);
-typedef int (*orig_stat_t)(const char*, struct stat*);
-typedef int (*orig_lstat_t)(const char*, struct stat*);
-typedef ssize_t (*orig_readlink_t)(const char*, char*, size_t);
-typedef FILE* (*orig_fopen_t)(const char*, const char*);
-typedef int (*orig_system_property_get_t)(const char*, char*);
-
-static orig_open_t real_open = nullptr;
-static orig_openat_t real_openat = nullptr;
-static orig_access_t real_access = nullptr;
-static orig_stat_t real_stat = nullptr;
-static orig_lstat_t real_lstat = nullptr;
-static orig_readlink_t real_readlink = nullptr;
-static orig_fopen_t real_fopen = nullptr;
-static orig_system_property_get_t real_system_property_get = nullptr;
-
-typedef int (*orig_connect_t)(int, const struct sockaddr*, socklen_t);
-typedef int (*orig_getaddrinfo_t)(const char*, const char*,
-                                  const struct addrinfo*,
-                                  struct addrinfo**);
-
-static orig_connect_t real_connect = nullptr;
-static orig_getaddrinfo_t real_getaddrinfo = nullptr;
-
-typedef void* (*orig_dlopen_t)(const char*, int);
-typedef void* (*orig_android_dlopen_ext_t)(const char*, int, const android_dlextinfo*);
-// libdl 的 __loader_* 比公开版多一个 caller_addr 参数（bionic libdl.cpp 的薄封装签名）
-typedef void* (*orig_loader_android_dlopen_ext_t)(
-    const char*, int, const android_dlextinfo*, const void*);
-
-static orig_dlopen_t real_dlopen = nullptr;
-static orig_android_dlopen_ext_t real_android_dlopen_ext = nullptr;
-static orig_loader_android_dlopen_ext_t real_loader_android_dlopen_ext = nullptr;
 
 // Defined in the GOT/PLT section below: re-runs the patch pass so that
 // libraries loaded after nativeInit (e.g. a packer shell's .so brought in
@@ -269,11 +209,6 @@ static JustLoadedResult patch_just_loaded(const char* filename);
 //
 // 因此 hook 内只置 dirty + notify（µs 级），由专用线程统一执行 pass。
 // 新库被 patch 的延迟 ≈ 线程唤醒时间（几十 µs），不是轮询间隔。
-static std::mutex g_patch_req_mu;
-static std::condition_variable g_patch_req_cv;
-static std::atomic<bool> g_patch_dirty{false};
-static std::atomic<uint64_t> g_patch_requests{0};   // 观测：hook 触发了多少次
-static std::atomic<uint64_t> g_patch_passes{0};     // 观测：线程实际执行了多少次
 
 /** hook 内调用：只置位 + 唤醒，成本恒定。 */
 // 去抖窗口：app 启动会连续 dlopen 数百个库，若一请求一趟 pass（每趟遍历 ~1.9 万库）
@@ -325,12 +260,6 @@ static bool is_path_hidden(const char* path) {
  */
 // 诊断路径前缀快照：整体换指针，读路径无锁。配置变更极低频，旧快照不释放可接受。
 namespace {
-struct DiagRootsStore {
-    char arena[nextvm::diag::kMaxRoots * nextvm::diag::kMaxRootLen];
-    nextvm::diag::Roots roots;
-};
-DiagRootsStore* g_diag_store = nullptr;                 // 仅写路径（bind 线程）使用
-std::atomic<const nextvm::diag::Roots*> g_diag_roots{nullptr};
 
 // 诊断文件名 marker（复用 diag_channels.inc 的三张表，合并成一个指针数组）
 const char* const* diag_markers(int* outCount) {
@@ -594,18 +523,11 @@ static bool ns_open_diag_enabled() {
 // G3 白名单（2026-11-28）：包级 + 库级，pkg 先于 lib。配置走系统属性，逗号分隔：
 // G3 白名单由**管理器在 bind 前下发**（nativeSetLibAllow），不读系统属性。
 // 保护锁只在下发时拿；读路径（patch_library_got）本身是低频（每次 dlopen）。
-static std::mutex g_allow_mutex;
-static std::string g_lib_allow_pkg;   // 允许的 guest 包名列表；空 = 不做包级限制
-static std::string g_lib_allow_libs;  // 允许的库名列表；空 = 白名单未启用（零行为变化）
-static std::string g_lib_allow_syms;  // 允许的符号列表；空 = 退化为 open/openat
 
 // 2026-12-14：observe-only 快路径 —— 只有 PKG_ALLOW 命中的 guest 才置位。
 // 未置位时 ns_observe_only 只做一次 atomic load（避免非观测 guest 的热路径 dladdr）。
-static std::atomic<bool> g_observe_armed{false};
 
 // 因"白名单尚未下发"而被跳过的库：下发后由 repatch_loaded_libs() 重评
-static std::unordered_set<uintptr_t> g_skipped_libs;
-static std::unordered_map<uintptr_t, std::string> g_skipped_names;
 
 // 调用方需持 g_allow_mutex
 static bool ns_lib_allow_hit_locked(const char* lib_name) {
@@ -731,7 +653,6 @@ static bool should_request_pass_for(const char* dlopen_name) {
 #define RTLD_DI_LINKMAP 2
 #endif
 static void ns_write_diag_line(const char* file, const char* line);
-static std::atomic<int> g_dlinfo_probe{0};
 
 typedef int (*DiDlinfoFn)(void* handle, int request, void* info);
 
@@ -1170,16 +1091,7 @@ static FILE* hooked_fopen(const char* path, const char* mode) {
 // Active only in guest processes (spoofed package set), for a 15s
 // window from the first guest read, at most 384 distinct names.
 
-#define PT_MAX_NAMES 384
-#define PT_NAME_LEN 96
-#define PT_WINDOW_MS 15000
 
-static char pt_names[PT_MAX_NAMES][PT_NAME_LEN];
-static volatile int pt_count = 0;
-static volatile int pt_lock = 0;
-static volatile int pt_in_trace = 0;
-static volatile long long pt_t0_ms = -1;
-static volatile int pt_window_closed = 0;
 
 static long long pt_now_ms() {
     struct timespec ts;
@@ -1432,37 +1344,12 @@ static void* hooked_loader_android_dlopen_ext(
 // (rate limited, caller attributed via dladdr) and forward to the real
 // implementation.
 
-typedef int (*orig_dl_iterate_phdr_t)(int (*)(struct dl_phdr_info*, size_t, void*), void*);
-typedef long (*orig_ptrace_t)(int, ...);
-typedef long (*orig_syscall_t)(long, ...);
-typedef pid_t (*orig_fork_t)();
-typedef DIR* (*orig_opendir_t)(const char*);
-typedef int (*orig_mkdir_t)(const char*, mode_t);
-typedef int (*orig_mkdirat_t)(int, const char*, mode_t);
-typedef int (*orig_unlink_t)(const char*);
-typedef int (*orig_unlinkat_t)(int, const char*, int);
-typedef int (*orig_rename_t)(const char*, const char*);
 
-static orig_dl_iterate_phdr_t real_dl_iterate_phdr = nullptr;
-static orig_ptrace_t real_ptrace = nullptr;
-static orig_syscall_t real_syscall = nullptr;
-static orig_fork_t real_fork = nullptr;
-static orig_opendir_t real_opendir = nullptr;
-static orig_mkdir_t real_mkdir = nullptr;
-static orig_mkdirat_t real_mkdirat = nullptr;
-static orig_unlink_t real_unlink = nullptr;
-static orig_unlinkat_t real_unlinkat = nullptr;
-static orig_rename_t real_rename = nullptr;
 
-typedef void* (*orig_mmap_t)(void*, size_t, int, int, int, off_t);
-static orig_mmap_t real_mmap = nullptr;
 
 // v89 (diagnostic only): control witness for mprotect. Same window/guest
 // gate shape as hooked_mmap, plus the g_v89_syscall flag gate, so it is
 // silent unless the v89 probe is armed. Cap 4096, then one CAP line.
-typedef int (*orig_mprotect_t)(void*, size_t, int);
-static orig_mprotect_t real_mprotect = nullptr;
-static std::atomic<long> g_v89g_mprotect_logged{0};
 
 static void diag_caller(void* ret_addr, char* buf, size_t len) {
     Dl_info info;
@@ -1521,15 +1408,9 @@ static long hooked_ptrace(int request, ...) {
 // through the exempt svc trampoline instead, see nv_tid_acquire.)
 // A slot collision (tid & 255 shared with a live thread) only ever
 // skips logging, never forwarding.
-struct NvTidSlot {
-    volatile pid_t tid;
-    volatile int depth;
-};
 // One table per guarded entry point (the two guards were separate
 // flags before v72 and stay independent: being inside one must not
 // suppress the other's logging).
-static NvTidSlot g_tid_slots[256];
-[[maybe_unused]] static NvTidSlot g_sc_tid_slots[256];
 
 // Defined further below (exempt svc trampoline: a bare svc whose
 // instruction address the seccomp filter lets through). Declared
@@ -1624,14 +1505,7 @@ static pid_t hooked_fork() {
 }
 
 /* ===== 文件系统 hook 观测设施（类型与状态声明在 state.h，N-1 搬出） ===== */
-FsOpStats g_fs_mkdir_stats;
-FsOpStats g_fs_opendir_stats;
-FsOpStats g_fs_unlink_stats;
-FsOpStats g_fs_rename_stats;
-std::atomic<int> g_fs_logs{0};
 
-nextvm::diag::OverwriteRing<FsRecord, FS_RECENT_CAP> g_fs_recent_ring;
-std::mutex g_fs_recent_mu;
 
 static void fs_record(const char* op, const char* from, const char* to, int err) {
     std::lock_guard<std::mutex> guard(g_fs_recent_mu);
@@ -1856,7 +1730,6 @@ static bool is_address_readable(const void* addr, size_t len) {
 // wall-clock ms. No hostnames beyond the DNS query name, no URLs, no
 // request or response content.
 // v148 事件类型与环形缓冲的声明在 state.h（N-1 搬出）
-nextvm::diag::DropNewRing<V148Event, kV148Cap> g_v148_ring;
 
 static int64_t v148_wall_ms() {
     struct timespec ts;
@@ -2349,8 +2222,6 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
 // Base addresses already processed by a patch pass. Libraries loaded
 // after nativeInit are patched by re-running the pass from the dlopen
 // hooks; this set keeps the pass idempotent and cheap.
-static std::unordered_set<uintptr_t> g_patched_bases;
-static std::mutex g_patch_mutex;
 
 // v90 (diagnostic only, launch116): INIT 后 BSS 读取，见
 // nvdbg2/launch116/probe-design-v90-bss.md。FNV-1a 64 位指纹：
@@ -2875,8 +2746,6 @@ static void start_patch_thread_once() {
 // ==================== Java 层 open/access 环形缓冲 ====================
 // 类型与声明在 state.h（N-1 搬出）；锁由调用方持有。
 // 必须定义在 extern "C" 之外：C++ 类型（模板/互斥量）不能有 C language linkage。
-nextvm::diag::OverwriteRing<JavaIoRecord, JAVA_IO_RECENT_CAP> g_java_io_recent_ring;
-std::mutex g_java_io_recent_mu;
 
 // ==================== JNI Bridge ====================
 
@@ -3365,21 +3234,11 @@ extern "C" char nv_seccomp_svc_point;
 
 namespace {
 
-struct ScModule {
-    uintptr_t lo, hi;
-    char name[48];
-};
 
 // Guest package name captured at arm time for the handler's pure-C
 // path rewriting (the std::string spoof globals are not handler-safe).
-char g_sc_guest_pkg[128] = {0};
 int sc_rewrite_fd_target(const char* in, char* out, int cap);
 
-ScModule g_sc_modules[2048];
-volatile int g_sc_module_count = 0;
-volatile int g_sc_log_fd = -1;
-volatile long g_sc_logged = 0;
-struct sigaction g_sc_prev_action;
 // v72: the SIGSYS handler's reentrancy gate was `__thread volatile
 // int g_sc_in_handler` — same emutls first-touch family as
 // hooked_syscall's in_hook (draft §4). It now uses nv_tid_acquire()
@@ -3572,9 +3431,6 @@ bool sc_is_v84_lib_path(const char* p) {
 // belonging to the host/hook engine dropped). Pure C, trampoline
 // syscalls only, static buffers under a spinlock.
 const int kScMapsCap = 768 * 1024;
-char g_sc_maps_raw[768 * 1024];
-char g_sc_maps_out[768 * 1024];
-volatile int g_sc_maps_lock = 0;
 
 bool sc_path_is_maps(const char* p) {
     if (sc_streq(p, "/proc/self/maps")) return true;
@@ -3786,7 +3642,6 @@ bool sc_redirect_shell_lib(const char* path, char* out, int cap) {
 // Lean mode (flag files/sc-lean): the handler is a pure passthrough
 // — emulate via the trampoline and resume, with NO logging, NO
 // serving, NO rewriting. Bisection tool for the trap path.
-bool g_sc_lean = false;
 
 void sc_handle(int sig, siginfo_t* info, void* uctx) {
     if (g_sc_lean && info->si_code == SYS_SECCOMP) {
@@ -4187,12 +4042,10 @@ void sc_handle(int sig, siginfo_t* info, void* uctx) {
 
 #endif  // __aarch64__
 
-volatile sig_atomic_t g_sc_armed = 0;
 
 // sc_arm() may be reached more than once while guest bootstrap is replayed.
 // Publish the armed bit only after installing the filter, so serialize the
 // whole sequence to prevent two USER_NOTIF listeners racing to install.
-static std::mutex g_sc_arm_mutex;
 
 static void sc_refresh_modules() {
 #if defined(__aarch64__)
@@ -4205,19 +4058,16 @@ static void sc_refresh_modules() {
 namespace {
 
 // Control-experiment switch, set in sc_arm when the flag file
-bool g_sc_maps_real = false;
 
 // files/sc-empty-filter exists: install the filter with impossible
 // syscall numbers so NOTHING traps. Separates "a second filter
 // exists" (Seccomp_filters=2) effects from trap-handling effects.
-bool g_sc_empty_filter = false;
 
 // Per-syscall trap mask (flag files/sc-trapmask, two hex chars):
 // bit0 openat, bit1 openat2, bit2 readlinkat, bit3 faccessat,
 // bit4 faccessat2, bit5 newfstatat, bit6 unlinkat (v82). Masked-out
 // numbers are replaced with impossible ones, like the empty-filter
 // control.
-unsigned g_sc_trap_mask = 0x7F;
 
 // Installs the supervision filter. In notif mode the outcome is
 // SECCOMP_RET_USER_NOTIF and the return value is the listener fd
@@ -4741,12 +4591,6 @@ int sc_rewrite_fd_target(const char* in, char* out, int cap) {
 // (WD2) when the bit is set in two consecutive polls — handler
 // occupancy alone rarely spans two 5ms polls, so persistent sightings
 // name the threads that would die on their next trapped syscall.
-struct ScTidState {
-    long tid;
-    int blocked_streak;
-    int logged;
-};
-ScTidState g_sc_tid_states[256];
 
 void sc_watchdog_threads() {
     static const char kTask[] = "/proc/self/task";
@@ -4937,8 +4781,6 @@ void* sc_watchdog_main(void*) {
 // (kill/tkill/tgkill/sigaction/sigprocmask/...) can be watched and
 // neutralized directly.
 #if defined(__aarch64__)
-int g_sc_listener_fd = -1;
-volatile int g_sc_mode = 0;  // 0 pending, 1 notif, 2 trap, 3 off
 
 // The NDK's <linux/seccomp.h> omits SECCOMP_IOCTL_NOTIF_SIZES and
 // its sibling macros need <sys/ioctl.h> for _IOW/_IOWR; spell the
@@ -5167,8 +5009,6 @@ static void sc_sigreturn_guard(unsigned tid) {
 // lookups in guest time (a pread can only follow its own open's
 // response), so no reader can observe a half-published record.
 // Lib tags: 1 = DexHelper, 2 = dexjni.
-static std::atomic<long long> g_v91_fd_slots[8];
-static std::atomic<int> g_v91_fd_next{0};
 
 static void sc_v91_record_fd(long fd, int lib) {
     int n = g_v91_fd_next.fetch_add(1, std::memory_order_relaxed);
@@ -5217,7 +5057,6 @@ static int sc_v91_lib_tag(const char* p) {
 // snapshot is mutex-guarded. Record-only: never denies or rewrites.
 // A maps line is "start-end perms offset dev inode [pathname]";
 // the parse below is hand-rolled (no sscanf, no allocation).
-static pthread_mutex_t g_v91_snap_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static void sc_v91_snapshot(const char* lib) {
     const char* tag = g_v92_probe ? "V92 SNAP" : "SNAP";
@@ -5862,23 +5701,6 @@ bool sc_serve_notif(struct seccomp_notif* req,
 // SIG_DFL on the 3rd identical entry to break re-fault loops.
 // ------------------------------------------------------------------
 static const int kSegvwSigs[3] = {SIGSEGV, SIGBUS, SIGILL};
-struct SegvwSlot {
-    struct sigaction saved;
-    volatile int saved_valid;
-    // v71: `saved` pre-translated to raw kernel layout (handler,
-    // flags, first mask word), recorded wherever `saved` is set, so
-    // the handler can step aside with one raw rt_sigaction and no
-    // libc call (see the v71 note in segvw_handler).
-    volatile unsigned long saved_kh;
-    volatile unsigned long saved_kf;
-    volatile unsigned long saved_km;
-    volatile int saved_k_valid;
-    volatile unsigned long long last_pc;
-    volatile long last_tid;
-    volatile int repeats;
-};
-static SegvwSlot g_segvw[3];
-static volatile int g_segvw_armed = 0;
 
 // v70 (CM guest only): the witness takes the KERNEL seat via raw
 // rt_sigaction through the exempt svc trampoline. The historical
@@ -5890,7 +5712,6 @@ static volatile int g_segvw_armed = 0;
 // any later libc-level registration can replace it in the
 // registry. Latched in segvw_install() from the guest package;
 // non-CM guests keep the libc path exactly as before.
-static volatile int g_segvw_raw_mode = 0;
 struct SegvwKAct {
     unsigned long handler;
     unsigned long flags;
@@ -5933,10 +5754,6 @@ static void segvw_record_saved(int idx, const struct sigaction& sa) {
 // the kernel seat to the saved disposition; segvw_reassert re-arms
 // the witness after a grace delay and does not log a "displaced"
 // line for a seat holder the handler itself installed.
-static volatile int g_segvw_stepaside_pending[3];
-static volatile long g_segvw_last_stepaside_ms = 0;
-static volatile int g_segvw_in_handler = 0;
-static char g_segvw_maps[512 * 1024];
 
 static int segvw_index(int sig) {
     for (int i = 0; i < 3; i++) {
@@ -6387,7 +6204,6 @@ static void segvw_install() {
 // library replaced one of the witnessed handlers, record the
 // replacer as the chain target, log who it is (true-maps
 // resolution), and reinstall the witness on top.
-static long g_segvw_last_check_ms = 0;
 static void segvw_reassert() {
     if (!g_segvw_armed) return;
     struct timespec ts;
@@ -7100,7 +6916,6 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeIsInitialized(
 // java.lang.Runtime as a fallback caller.
 
 // Original native implementation saved via method registration replacement
-static void* g_orig_nativeLoad_fn = nullptr;
 
 // Type alias matching ART's native signature for Runtime.nativeLoad
 // static jni: (JNIEnv*, jclass, jstring filename, jobject classLoader, jclass caller) -> jstring
@@ -7291,33 +7106,16 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeInstallRuntimeLoadHook(
 // 本版只接管 open/access 两个方法（面最小）；stat/lstat/readlink/unlink/...
 // 留到空转验证通过后再逐个加。
 
-static std::atomic<bool> g_java_io_translate{false};
-static std::atomic<int> g_java_io_open_logs{0};
 // v146：Java 层 open 的统计。guest 的 native 日志会被设备吞掉，
 // 所以把关键计数暴露给 Kotlin，由 DebugTrace 落盘到 debug-trace.log。
-static std::atomic<int> g_java_io_open_total{0};
 /** 容器自身诊断文件的 open 次数（不计入 total，也不占日志配额）。 */
-static std::atomic<int> g_java_io_diag_open{0};
-static std::atomic<int> g_java_io_open_fail{0};
-static std::atomic<int> g_java_io_translated{0};
 
 /* Java 层文件系统（mkdir/unlink/rename/opendir）统计 */
-static std::atomic<int> g_java_io_fs_total{0};
-static std::atomic<int> g_java_io_fs_translated{0};
-static std::atomic<int> g_java_io_fs_fail{0};
 
 // ==================== v148：与 AOSP 语义等价所需的缓存引用 ====================
 // 旧实现每次 open 都 FindClass + GetMethodID，且失败时抛 FileNotFoundException
 // （AOSP 抛 ErrnoException）—— 这会让 catch(ErrnoException) 的调用者走错分支，
 // 实测导致 Via 完全不可交互。这里改为：引用缓存 + 异常类型对齐 + EINTR 重试。
-static jclass g_fd_class = nullptr;
-static jmethodID g_fd_ctor = nullptr;
-static jmethodID g_fd_set_int = nullptr;
-static jclass g_errno_class = nullptr;
-static jmethodID g_errno_ctor = nullptr;
-static jclass g_nfe_class = nullptr;
-static jmethodID g_nfe_ctor = nullptr;
-static std::atomic<bool> g_java_io_refs_ready{false};
 
 /** 解析并缓存 FileDescriptor / ErrnoException 的构造器（只做一次）。 */
 /*
