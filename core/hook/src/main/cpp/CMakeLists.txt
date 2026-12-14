@@ -41,6 +41,7 @@ add_library(nextvm-native SHARED
     procspoof/spoof_content.cpp
     procspoof/spoof_fd.cpp
     path/redirect.cpp
+    seccomp/seccomp_core.cpp
     seccomp/filter/filter_install.cpp
     seccomp/filter/filter_attr.cpp
     seccomp/handler/sc_handle.cpp

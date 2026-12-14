@@ -3,7 +3,6 @@
 #ifndef NEXTVM_SECCOMP_API_H
 #define NEXTVM_SECCOMP_API_H
 
-// ---- 目前在 native-hook.cpp 的 seccomp 入口（T8 才搬实现）----
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -11,4 +10,8 @@ void sc_refresh_modules();
 #ifdef __cplusplus
 }
 #endif
+
+// T8：arm 入口（定义在 seccomp/seccomp_core.cpp 全局作用域；nativeArmSeccompDiag 调用）
+int sc_arm(const char* log_path);
+
 #endif  // NEXTVM_SECCOMP_API_H
