@@ -49,6 +49,8 @@
 #include <setjmp.h>
 #include <limits.h>
 
+namespace mapsline = nextvm::mapsline;
+
 /**
  * =====================================================================
  * Seccomp raw-syscall diagnostic
