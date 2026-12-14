@@ -48,6 +48,8 @@ constexpr int kDiagMarkerCapacity = 64;
 #include "core/lib/observe_filter.h"
 #include "core/proc/maps_line.h"
 #include "diag/diag_api.h"
+#include "hooks/hooks_api.h"
+#include "install/install_api.h"
 
 namespace mapsline = nextvm::mapsline;
 // 诊断白名单（由 core/common/src/main/resources/diag_channels.tsv 生成，勿手改）
@@ -192,11 +194,8 @@ namespace mapsline = nextvm::mapsline;
 // Defined in the GOT/PLT section below: re-runs the patch pass so that
 // libraries loaded after nativeInit (e.g. a packer shell's .so brought in
 // via System.loadLibrary) receive the same GOT hooks as startup libraries.
-static void patch_newly_loaded_libraries();
 // F1+F2：在 dlopen 返回点同步 patch 刚加载的那一个库。
 // 返回值区分"该投异步"（kLocked）与"不该投"（kNotFound）——后者多为 dex/已 patch 的加载。
-enum class JustLoadedResult { kPatched, kLocked, kNotFound };
-static JustLoadedResult patch_just_loaded(const char* filename);
 
 // ==================== 异步 patch 请求（2026-11-29） ====================
 //
@@ -212,30 +211,10 @@ static JustLoadedResult patch_just_loaded(const char* filename);
 // 实测 44 趟只新增 3 个库（93% 空跑）。
 // 固定 50ms 窗口只能合并"同一瞬间"的请求（实测 merged=4、仍有 20/22 空跑），
 // 所以改成"安静窗口"：等到连续 kPatchQuietMs 没有新请求再开跑，总等待不超过 kPatchMaxWaitMs。
-constexpr int kPatchQuietMs = 50;
-constexpr int kPatchMaxWaitMs = 300;
 
-static void request_patch_pass() {
-    g_patch_requests.fetch_add(1, std::memory_order_relaxed);
-    // 已有未处理的请求：本请求被合并进同一趟 pass，不必重复唤醒
-    if (g_patch_dirty.exchange(true, std::memory_order_acq_rel)) {
-        g_native_stats.patch_merged.fetch_add(1, std::memory_order_relaxed);
-        return;
-    }
-    g_patch_req_cv.notify_one();
-}
 
 /** 图形栈库加载：其 patch 恒为 skip（classify_lib 判 kGraphicsStack），
  *  触发 pass 只会白遍历 8000 库，且在图形初始化的敏感窗口内 —— 直接不触发。 */
-static bool is_graphics_load(const char* filename) {
-    if (filename == nullptr) return false;
-    return strstr(filename, "libEGL") != nullptr ||
-           strstr(filename, "libGLES") != nullptr ||
-           strstr(filename, "GLESv") != nullptr ||
-           strstr(filename, "vulkan") != nullptr ||
-           strstr(filename, "adreno") != nullptr ||
-           strstr(filename, "llvm-glnext") != nullptr;
-}
 
 // ==================== Path Redirection Logic ====================
 
@@ -532,22 +511,6 @@ static int make_proc_spoof_fd(ProcSpoofKind kind, const char* src_path = nullptr
 // 只有"可能被 patch"的库才值得触发一趟 pass。
 // 系统库/容器自身在 patch_library_got 里恒 skip，为它们触发 pass 只是白跑一次全量遍历
 // （实测 late_passes=21~44 而真正新增的库只有 2~3 个）。
-static bool should_request_pass_for(const char* dlopen_name) {
-    if (dlopen_name == nullptr || dlopen_name[0] == '\0') return false;  // dlopen(NULL)
-#ifndef NS_HOOK_SYSTEM_LIBS
-#define NS_HOOK_SYSTEM_LIBS 0
-#endif
-    const nextvm::libfilter::Verdict verdict =
-        nextvm::libfilter::classify_lib(dlopen_name, NS_HOOK_SYSTEM_LIBS != 0);
-    if (verdict.decision == nextvm::libfilter::Decision::kSkip) {
-        // 例外：加载监视名单（libart/libdl 的加载入口）必须继续，否则 M1/M2 永远打不上
-        return nextvm::libfilter::should_process_lib(
-            dlopen_name, verdict.decision, verdict.reason,
-            g_load_monitor.load(std::memory_order_relaxed), ns_open_diag_enabled(),
-            ns_lib_allow_hit(dlopen_name));
-    }
-    return true;
-}
 
 // v150-步骤0：验证能否绕过全量遍历直接定位单库的加载基址。
 // dlinfo 不在 NDK 公开头文件里（bionic 未导出声明），所以用 dlsym 运行时解析；
@@ -597,7 +560,7 @@ static void diag_probe_dlinfo(void* handle, const char* filename) {
 // （is_path_hidden / proc spoof / redirect_path），只做 trace 并原样调用 real_*。
 // 目的：libcTrace / wv_read_trace 能看到 WebView 的 open/stat/readlink，但不改变它的行为。
 
-static int hooked_open(const char* path, int flags, ...) {
+int hooked_open(const char* path, int flags, ...) {
     if (ns_observe_only(__builtin_return_address(0))) {
         int r;
         if (flags & O_CREAT) {
@@ -660,7 +623,7 @@ static int hooked_open(const char* path, int flags, ...) {
 /**
  * Hooked openat() — redirects file paths to sandbox, hides paths.
  */
-static int hooked_openat(int dirfd, const char* path, int flags, ...) {
+int hooked_openat(int dirfd, const char* path, int flags, ...) {
     if (ns_observe_only(__builtin_return_address(0))) {
         int r;
         if (flags & O_CREAT) {
@@ -720,7 +683,7 @@ static int hooked_openat(int dirfd, const char* path, int flags, ...) {
 /**
  * Hooked access() — checks sandbox path instead, hides paths.
  */
-static int hooked_access(const char* path, int mode) {
+int hooked_access(const char* path, int mode) {
     if (ns_observe_only(__builtin_return_address(0))) {
         const int r = real_access(path, mode);
         ns_trace_libc_call("access", -1, path, mode, r, r < 0 ? errno : 0,
@@ -744,7 +707,7 @@ static int hooked_access(const char* path, int mode) {
 /**
  * Hooked stat() — stats sandbox path instead, hides paths.
  */
-static int hooked_stat(const char* path, struct stat* buf) {
+int hooked_stat(const char* path, struct stat* buf) {
     if (ns_observe_only(__builtin_return_address(0))) {
         const int r = real_stat(path, buf);
         ns_trace_libc_call("stat", -1, path, 0, r, r < 0 ? errno : 0,
@@ -768,7 +731,7 @@ static int hooked_stat(const char* path, struct stat* buf) {
 /**
  * Hooked lstat() — lstats sandbox path instead, hides paths.
  */
-static int hooked_lstat(const char* path, struct stat* buf) {
+int hooked_lstat(const char* path, struct stat* buf) {
     if (ns_observe_only(__builtin_return_address(0))) {
         const int r = real_lstat(path, buf);
         ns_trace_libc_call("lstat", -1, path, 0, r, r < 0 ? errno : 0,
@@ -792,7 +755,7 @@ static int hooked_lstat(const char* path, struct stat* buf) {
 /**
  * Hooked readlink() — returns sandbox path instead.
  */
-static ssize_t hooked_readlink(const char* path, char* buf, size_t bufsiz) {
+ssize_t hooked_readlink(const char* path, char* buf, size_t bufsiz) {
     if (ns_observe_only(__builtin_return_address(0))) {
         const ssize_t r = real_readlink(path, buf, bufsiz);
         ns_trace_libc_call("readlink", -1, path, 0, static_cast<int>(r), r < 0 ? errno : 0,
@@ -846,7 +809,7 @@ static ssize_t hooked_readlink(const char* path, char* buf, size_t bufsiz) {
 /**
  * Hooked fopen() — redirects file paths to sandbox, hides paths.
  */
-static FILE* hooked_fopen(const char* path, const char* mode) {
+FILE* hooked_fopen(const char* path, const char* mode) {
     if (is_path_hidden(path)) {
         errno = ENOENT;
         return nullptr;
@@ -974,7 +937,7 @@ static FILE* hooked_fopen(const char* path, const char* mode) {
  * nativeInit's one-shot patch pass; without this, none of the hooks —
  * including the /proc/self spoofing — apply to the shell's own calls.
  */
-static void* hooked_dlopen(const char* filename, int flags) {
+void* hooked_dlopen(const char* filename, int flags) {
     // v141 probe: log every dlopen for the CM guest, before AND after.
     // The v140 SIGSEGV happens INSIDE real_dlopen (the .so's init), so
     // the last enter line without a matching exit line IS the crashing
@@ -1026,7 +989,7 @@ static void* hooked_dlopen(const char* filename, int flags) {
  * This is the entry point the native loader itself uses for
  * namespaced library loads (System.loadLibrary).
  */
-static void* hooked_android_dlopen_ext(const char* filename, int flags,
+void* hooked_android_dlopen_ext(const char* filename, int flags,
                                        const android_dlextinfo* extinfo) {
     // v141 probe: same enter/exit logging as hooked_dlopen. This is the
     // entry point the native loader uses for System.loadLibrary, so it
@@ -1074,7 +1037,7 @@ static void* hooked_android_dlopen_ext(const char* filename, int flags,
  * 只在加载监视放行它时才会被打上槽；语义与 hooked_android_dlopen_ext 相同：
  * 真加载 → patch 新库 → 原样返回。
  */
-static void* hooked_loader_android_dlopen_ext(
+void* hooked_loader_android_dlopen_ext(
     const char* filename, int flags, const android_dlextinfo* extinfo,
     const void* caller_addr) {
     if (real_loader_android_dlopen_ext == nullptr) {
@@ -1131,7 +1094,7 @@ static void* hooked_loader_android_dlopen_ext(
 // silent unless the v89 probe is armed. Cap 4096, then one CAP line.
 
 
-static int hooked_dl_iterate_phdr(int (*callback)(struct dl_phdr_info*, size_t, void*),
+int hooked_dl_iterate_phdr(int (*callback)(struct dl_phdr_info*, size_t, void*),
                                   void* data) {
     static int logged = 0;
     if (logged < 10) {
@@ -1145,7 +1108,7 @@ static int hooked_dl_iterate_phdr(int (*callback)(struct dl_phdr_info*, size_t, 
     return -1;
 }
 
-static long hooked_ptrace(int request, ...) {
+long hooked_ptrace(int request, ...) {
     va_list ap;
     va_start(ap, request);
     pid_t pid = va_arg(ap, pid_t);
@@ -1220,7 +1183,7 @@ static void nv_tid_release(NvTidSlot* s) {
     if (s) s->depth = 0;
 }
 
-static long hooked_syscall(long number, ...) {
+long hooked_syscall(long number, ...) {
     va_list ap;
     va_start(ap, number);
     long a1 = va_arg(ap, long);
@@ -1260,7 +1223,7 @@ static long hooked_syscall(long number, ...) {
     return -1;
 }
 
-static pid_t hooked_fork() {
+pid_t hooked_fork() {
     static int logged = 0;
     bool log_it = logged < 10;
     if (log_it) {
@@ -1279,7 +1242,7 @@ static pid_t hooked_fork() {
 
 
 
-static DIR* hooked_opendir(const char* path) {
+DIR* hooked_opendir(const char* path) {
     if (path != nullptr && strstr(path, "/proc") != nullptr) {
         static int logged = 0;
         if (logged < 20) {
@@ -1309,7 +1272,7 @@ static DIR* hooked_opendir(const char* path) {
 }
 
 /* mkdir/mkdirat: 只建最后一级（AOSP 语义），父目录缺失时返回 -1/ENOENT。 */
-static int hooked_mkdir(const char* path, mode_t mode) {
+int hooked_mkdir(const char* path, mode_t mode) {
     if (real_mkdir == nullptr) { errno = ENOSYS; return -1; }
     std::string redirected = redirect_path(path);
     if (!redirected.empty()) {
@@ -1324,7 +1287,7 @@ static int hooked_mkdir(const char* path, mode_t mode) {
     return r0;
 }
 
-static int hooked_mkdirat(int dirfd, const char* path, mode_t mode) {
+int hooked_mkdirat(int dirfd, const char* path, mode_t mode) {
     if (real_mkdirat == nullptr) { errno = ENOSYS; return -1; }
     if (path != nullptr && path[0] == '/') {
         std::string redirected = redirect_path(path);
@@ -1337,7 +1300,7 @@ static int hooked_mkdirat(int dirfd, const char* path, mode_t mode) {
 }
 
 /* unlink/unlinkat: 安全红线 —— 不重定向会删到宿主真实文件。 */
-static int hooked_unlink(const char* path) {
+int hooked_unlink(const char* path) {
     if (real_unlink == nullptr) { errno = ENOSYS; return -1; }
     std::string redirected = redirect_path(path);
     if (!redirected.empty()) {
@@ -1352,7 +1315,7 @@ static int hooked_unlink(const char* path) {
     return r0;
 }
 
-static int hooked_unlinkat(int dirfd, const char* path, int flags) {
+int hooked_unlinkat(int dirfd, const char* path, int flags) {
     if (real_unlinkat == nullptr) { errno = ENOSYS; return -1; }
     if (path != nullptr && path[0] == '/') {
         std::string redirected = redirect_path(path);
@@ -1365,7 +1328,7 @@ static int hooked_unlinkat(int dirfd, const char* path, int flags) {
 }
 
 /* rename: 源/目标各自翻译（保存网页的「临时 -> 正式」这一步）。 */
-static int hooked_rename(const char* oldpath, const char* newpath) {
+int hooked_rename(const char* oldpath, const char* newpath) {
     if (real_rename == nullptr) { errno = ENOSYS; return -1; }
     if (ns_observe_only(__builtin_return_address(0))) {
         return real_rename(oldpath, newpath);
@@ -1391,7 +1354,7 @@ static int hooked_rename(const char* oldpath, const char* newpath) {
  * compare, an atomic counter, LOGI and real_mmap — no libc call that
  * could route through a patched PLT entry.
  */
-static void* hooked_mmap(void* addr, size_t length, int prot, int flags,
+void* hooked_mmap(void* addr, size_t length, int prot, int flags,
                          int fd, off_t offset) {
     if (g_v87_window_open.load(std::memory_order_relaxed) &&
         (g_v87_probe_all ||
@@ -1419,7 +1382,7 @@ static void* hooked_mmap(void* addr, size_t length, int prot, int flags,
  * and is the seccomp witness's job. Forbidden zone mirrors hooked_mmap:
  * integer compares, one atomic counter, LOGI, real_mprotect only.
  */
-static int hooked_mprotect(void* addr, size_t length, int prot) {
+int hooked_mprotect(void* addr, size_t length, int prot) {
     if (g_v89_syscall &&
         g_v89_window_open.load(std::memory_order_relaxed) &&
         (g_v87_probe_all ||
@@ -1442,28 +1405,6 @@ static int hooked_mprotect(void* addr, size_t length, int prot) {
  * Check if a memory address is safely readable using mincore() as a fast check,
  * falling back to a SIGSEGV-safe read probe.
  */
-static bool is_address_readable(const void* addr, size_t len) {
-    if (addr == nullptr) return false;
-    uintptr_t uaddr = reinterpret_cast<uintptr_t>(addr);
-    // Reject addresses in the first 64KB (likely relative offsets, not real pointers)
-    if (uaddr < 0x10000) return false;
-
-    // Try writing to /proc/self/mem trick — but simplest: use msync as a probe
-    size_t page_size = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-    uintptr_t page_start = uaddr & ~(page_size - 1);
-    // msync on a non-mapped page returns -1 with ENOMEM
-    if (msync(reinterpret_cast<void*>(page_start), page_size, MS_ASYNC) != 0) {
-        return false;
-    }
-    // Also check the end of the range
-    uintptr_t end_page = (uaddr + len - 1) & ~(page_size - 1);
-    if (end_page != page_start) {
-        if (msync(reinterpret_cast<void*>(end_page), page_size, MS_ASYNC) != 0) {
-            return false;
-        }
-    }
-    return true;
-}
 
 // ==================== v148: failed-connect / failed-DNS ring ====================
 // v148 change vs v147: connect events with errno == EINPROGRESS are no
@@ -1486,7 +1427,7 @@ static int64_t v148_wall_ms() {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-static int hooked_connect(int sockfd, const struct sockaddr* addr,
+int hooked_connect(int sockfd, const struct sockaddr* addr,
                           socklen_t addrlen) {
     if (real_connect == nullptr) {
         errno = ENOSYS;
@@ -1540,7 +1481,7 @@ static int hooked_connect(int sockfd, const struct sockaddr* addr,
     return rc;
 }
 
-static int hooked_getaddrinfo(const char* node, const char* service,
+int hooked_getaddrinfo(const char* node, const char* service,
                               const struct addrinfo* hints,
                               struct addrinfo** res) {
     if (real_getaddrinfo == nullptr) {
@@ -1574,44 +1515,7 @@ static int hooked_getaddrinfo(const char* node, const char* service,
 /**
  * Hook entry: maps a symbol name to our hook function and the saved original pointer.
  */
-struct HookEntry {
-    const char* symbol;
-    void* hook_func;
-    void** original_func;
-};
 
-static HookEntry g_hook_entries[] = {
-    {"open",                    (void*)hooked_open,                 (void**)&real_open},
-    {"openat",                  (void*)hooked_openat,               (void**)&real_openat},
-    {"access",                  (void*)hooked_access,               (void**)&real_access},
-    {"stat",                    (void*)hooked_stat,                 (void**)&real_stat},
-    {"lstat",                   (void*)hooked_lstat,                (void**)&real_lstat},
-    {"readlink",                (void*)hooked_readlink,             (void**)&real_readlink},
-    {"fopen",                   (void*)hooked_fopen,                (void**)&real_fopen},
-    {"__system_property_get",   (void*)hooked_system_property_get,  (void**)&real_system_property_get},
-    {"open64",                  (void*)hooked_open,                 (void**)&real_open},
-    {"openat64",                (void*)hooked_openat,               (void**)&real_openat},
-    {"fopen64",                 (void*)hooked_fopen,                (void**)&real_fopen},
-    {"dlopen",                  (void*)hooked_dlopen,               (void**)&real_dlopen},
-    {"android_dlopen_ext",      (void*)hooked_android_dlopen_ext,   (void**)&real_android_dlopen_ext},
-    {"__loader_android_dlopen_ext", (void*)hooked_loader_android_dlopen_ext,
-                                    (void**)&real_loader_android_dlopen_ext},
-    {"dl_iterate_phdr",         (void*)hooked_dl_iterate_phdr,      (void**)&real_dl_iterate_phdr},
-    {"ptrace",                  (void*)hooked_ptrace,               (void**)&real_ptrace},
-    {"syscall",                 (void*)hooked_syscall,              (void**)&real_syscall},
-    {"fork",                    (void*)hooked_fork,                 (void**)&real_fork},
-    {"opendir",                 (void*)hooked_opendir,              (void**)&real_opendir},
-    {"mkdir",                   (void*)hooked_mkdir,                (void**)&real_mkdir},
-    {"mkdirat",                 (void*)hooked_mkdirat,              (void**)&real_mkdirat},
-    {"unlink",                  (void*)hooked_unlink,               (void**)&real_unlink},
-    {"unlinkat",                (void*)hooked_unlinkat,             (void**)&real_unlinkat},
-    {"rename",                  (void*)hooked_rename,               (void**)&real_rename},
-    {"mmap",                    (void*)hooked_mmap,                 (void**)&real_mmap},
-    {"mprotect",                (void*)hooked_mprotect,             (void**)&real_mprotect},
-    {"connect",                 (void*)hooked_connect,              (void**)&real_connect},
-    {"getaddrinfo",             (void*)hooked_getaddrinfo,          (void**)&real_getaddrinfo},
-};
-static constexpr int g_hook_count = sizeof(g_hook_entries) / sizeof(g_hook_entries[0]);
 
 /**
  * Replace a single GOT entry.
@@ -1622,143 +1526,13 @@ static constexpr int g_hook_count = sizeof(g_hook_entries) / sizeof(g_hook_entri
  * @param old_func  Output: the original function pointer that was in the GOT
  * @return true on success
  */
-static bool patch_got_entry(void** got_addr, void* new_func, void** old_func) {
-    if (got_addr == nullptr) return false;
-    // Validate the GOT address is in readable memory before dereferencing
-    if (!is_address_readable(got_addr, sizeof(void*))) {
-        LOGW("GOT addr %p not readable, skipping", got_addr);
-        return false;
-    }
-    if (*got_addr == nullptr) return false;
-
-    // Don't patch if already pointing to our hook
-    if (*got_addr == new_func) return true;
-
-    // Save the original
-    if (old_func && *old_func == nullptr) {
-        *old_func = *got_addr;
-    }
-
-    // Calculate page-aligned address
-    size_t page_size = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-    uintptr_t page_start = reinterpret_cast<uintptr_t>(got_addr) & ~(page_size - 1);
-
-    // Make page writable
-    if (mprotect(reinterpret_cast<void*>(page_start), page_size,
-                 PROT_READ | PROT_WRITE) != 0) {
-        LOGE("mprotect RW failed for GOT entry at %p: %s",
-             got_addr, strerror(errno));
-        return false;
-    }
-
-    // Patch the GOT entry
-    *got_addr = new_func;
-    // ARM 弱内存模型：写完 GOT 后必须让其它核可见（否则可能长时间读到旧函数指针）。
-    __sync_synchronize();
-    g_native_stats.slots_patched.fetch_add(1, std::memory_order_relaxed);
-
-    // Restore page permissions (read-only)
-    mprotect(reinterpret_cast<void*>(page_start), page_size, PROT_READ);
-
-    return true;
-}
 
 // ==================== R2-6b：RELA 遍历的回调（策略层）====================
 // 纯遍历在 core/got_patch::for_each_reloc；这里只做"该不该 patch / 怎么写槽"。
-constexpr int kAppliedSymsCap = 192;
 
-struct GotPatchCtx {
-    const char* lib_name = nullptr;
-    const char* only_symbol = nullptr;
-    int applied_here = 0;
-    int applied_jmprel = 0;
-    int applied_rela_dyn = 0;
-    char* applied_syms = nullptr;
-    int applied_syms_n = 0;
-    int matched_hook = -1;
-};
 
-static bool got_readable(const void* addr, std::size_t len, void* /*ctx*/) {
-    return is_address_readable(addr, len);
-}
 
-static bool got_want_sym(const char* sym_name, std::size_t /*sym_index*/, void* vctx) {
-    GotPatchCtx* c = static_cast<GotPatchCtx*>(vctx);
-    // v87: single-symbol pass (CM libDexHelper.so mmap-only)
-    if (c->only_symbol != nullptr && strcmp(sym_name, c->only_symbol) != 0) return false;
-    // 加载监视：libart/libdl 的"加载入口"这 1 个符号始终放行，
-    // 否则 hooked_android_dlopen_ext 永远接不到 System.loadLibrary 的加载完成事件。
-    const bool load_monitor =
-        g_load_monitor.load(std::memory_order_relaxed) &&
-        nextvm::libfilter::classify_load_monitor(c->lib_name, sym_name).allowed;
-    if (load_monitor) {
-        char mline[320];
-        snprintf(mline, sizeof(mline), "load monitor allow lib=%s sym=%s\n",
-                 c->lib_name != nullptr ? c->lib_name : "(null)", sym_name);
-        ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", mline);
-    }
-    // 受限模式（诊断全量 / G3 白名单）：只 patch 允许的符号
-    if (!load_monitor && (ns_open_diag_enabled() || ns_lib_allow_hit(c->lib_name)) &&
-        !ns_allow_symbol(sym_name)) {
-        return false;
-    }
-    // 深挖：libjavacore 的 PLT 里到底有哪些 I/O 符号，哪些没被我们 hook
-    if (c->lib_name != nullptr && strstr(c->lib_name, "libjavacore") != nullptr) {
-        static const char* const kIoSyms[] = {
-            "open", "openat", "open64", "openat64", "__open_2", "__openat_2",
-            "fopen", "fopen64", "stat", "stat64", "lstat", "statx",
-            "access", "faccessat", "readlink", "readlinkat",
-            "mkdir", "unlink", "rename", "opendir"};
-        for (const char* io : kIoSyms) {
-            if (strcmp(sym_name, io) != 0) continue;
-            bool hookHas = false;
-            for (int h = 0; h < g_hook_count; h++) {
-                if (strcmp(sym_name, g_hook_entries[h].symbol) == 0) {
-                    hookHas = true;
-                    break;
-                }
-            }
-            if (hookHas) {
-                javacore_hooked_syms().insert(sym_name);
-            } else {
-                javacore_unhooked_syms().insert(sym_name);
-            }
-            break;
-        }
-    }
-    for (int h = 0; h < g_hook_count; h++) {
-        if (strcmp(sym_name, g_hook_entries[h].symbol) == 0) {
-            c->matched_hook = h;
-            return true;
-        }
-    }
-    return false;
-}
 
-static void got_on_hit(const nextvm::gotpatch::RelocHit& hit, void* vctx) {
-    GotPatchCtx* c = static_cast<GotPatchCtx*>(vctx);
-    if (c->matched_hook < 0 || c->matched_hook >= g_hook_count) return;
-    const HookEntry& e = g_hook_entries[c->matched_hook];
-    void** got_addr = reinterpret_cast<void**>(hit.got_addr);
-    if (!patch_got_entry(got_addr, e.hook_func, e.original_func)) return;
-    ++c->applied_here;
-    if (hit.table == 0) {
-        ++c->applied_jmprel;
-    } else {
-        ++c->applied_rela_dyn;
-    }
-    if (c->applied_syms_n < 12) {
-        const std::size_t used = strlen(c->applied_syms);
-        if (c->applied_syms_n > 0 && used + 1 < (std::size_t)kAppliedSymsCap) {
-            strncat(c->applied_syms, ",", (std::size_t)kAppliedSymsCap - used - 1);
-        }
-        const std::size_t used2 = strlen(c->applied_syms);
-        strncat(c->applied_syms, e.symbol, (std::size_t)kAppliedSymsCap - used2 - 1);
-        ++c->applied_syms_n;
-    }
-    LOGD("Hooked %s in %s (%s)", e.symbol, c->lib_name,
-         hit.table == 0 ? "RELA" : "RELA.DYN");
-}
 
 /**
  * Process a single loaded shared object: find its GOT and patch entries.
@@ -1766,207 +1540,6 @@ static void got_on_hit(const nextvm::gotpatch::RelocHit& hit, void* vctx) {
  * Parses the ELF dynamic section to locate .rel.plt / .rela.plt relocations,
  * then patches GOT entries for our target symbols.
  */
-static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
-                                const ElfW(Dyn)* dynamic,
-                                const char* only_symbol = nullptr) {
-    if (dynamic == nullptr) return false;
-    int applied_here = 0;  // 本库成功替换的 GOT 槽数（N2-C 观测用）
-    // 诊断：本库实际打上的符号名（最多 12 个，超出截断）。用于回答
-    // "trace 里看不到某次 open，是 hook 没打上还是被过滤掉了"。
-    char applied_syms[kAppliedSymsCap] = {0};
-    int applied_syms_n = 0;
-    // 诊断分项：.rela.plt 与 .rela.dyn 各打了多少槽
-    int applied_jmprel = 0;
-    int applied_rela_dyn = 0;
-
-    // 解析 PT_DYNAMIC + 指针归一化/窗口校验：纯逻辑在 core/got_patch（R2-6 搬出）。
-    // 原来这里有两份等价实现（ns_fix_dyn_ptr 与 rebase_ptr lambda），已合并为一份。
-    if (base_addr == 0) {
-        LOGW("Skipping %s: base_addr=0, cannot rebase dynamic pointers", lib_name);
-        return false;
-    }
-    const nextvm::gotpatch::DynLayout layout =
-        nextvm::gotpatch::parse_dynamic(base_addr, dynamic);
-    const ElfW(Sym)* symtab = layout.symtab;
-    const char* strtab = layout.strtab;
-    const ElfW(Rel)* rel_plt =
-        reinterpret_cast<const ElfW(Rel)*>(const_cast<ElfW(Rela)*>(layout.rela_plt));
-    const ElfW(Rela)* rela_plt = layout.rela_plt;
-    const size_t rel_plt_size = layout.rela_plt_size;
-    const size_t rela_plt_size = layout.rela_plt_size;
-    const bool use_rela = layout.use_rela;
-    // .rela.dyn：全局函数指针形式的外部调用（R_AARCH64_GLOB_DAT）落在这里，
-    // 不在 .rela.plt。只遍历 JMPREL 会漏掉这类调用。
-    const ElfW(Rela)* rela_dyn = layout.rela_dyn;
-    const size_t rela_dyn_size = layout.rela_dyn_size;
-
-    if (layout.unrelocated > 0) {
-        char uline[288];
-        snprintf(uline, sizeof(uline),
-                 "patch skip: unrelocated lib=%s base=%p n=%d\n",
-                 lib_name != nullptr ? lib_name : "(null)",
-                 reinterpret_cast<void*>(base_addr), layout.unrelocated);
-        ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", uline);
-    }
-
-    // ============ Hook 作用域过滤（sandboxsensor）============
-    // 判据已抽到 core/lib_filter.cpp（N2-A）：四级优先级与关键词逐字照搬，
-    // 本处只负责**日志文本**与早退；计数与 patch 动作不变。
-    //   1) 容器自身（宿主 APK 的 lib 目录、libnextvm-native.so）  -> 永不 patch
-    //   2) 图形栈（Adreno EGL/GLES/Vulkan 驱动、libllvm-glnext）  -> 永不 patch
-    //   3) 应用/沙箱库（/data/app、/data/user、/virtual）          -> patch
-    //   4) 其他系统库（/system、/apex、/vendor 的非图形库）        -> 由宏控制
-#ifndef NS_HOOK_SYSTEM_LIBS
-#define NS_HOOK_SYSTEM_LIBS 0
-#endif
-
-    if (lib_name != nullptr) {
-        const nextvm::libfilter::Verdict verdict =
-            nextvm::libfilter::classify_lib(lib_name, NS_HOOK_SYSTEM_LIBS != 0);
-        switch (verdict.reason) {
-            case nextvm::libfilter::Reason::kContainerSelf:
-                g_native_stats.libs_skipped_self_host.fetch_add(
-                    1, std::memory_order_relaxed);
-                LOGI("GOT patch skipped (container self): %s", lib_name);
-                break;
-            case nextvm::libfilter::Reason::kGraphicsStack:
-                g_native_stats.libs_skipped_graphics.fetch_add(
-                    1, std::memory_order_relaxed);
-                LOGI("GOT patch skipped (graphics stack): %s", lib_name);
-                break;
-            case nextvm::libfilter::Reason::kSystemLib:
-                if (verdict.decision == nextvm::libfilter::Decision::kSkip) {
-                    g_native_stats.libs_skipped_syslib.fetch_add(
-                        1, std::memory_order_relaxed);
-                    LOGI("GOT patch skipped (system lib, NS_HOOK_SYSTEM_LIBS=0): %s",
-                         lib_name);
-                }
-                break;
-            default:
-                break;
-        }
-        if (verdict.decision == nextvm::libfilter::Decision::kSkip) {
-            // 加载监视的库必须继续走到符号循环（否则监视永远不生效）：
-            // 图形栈/容器自身仍一律跳过（历史事故：patch 图形栈导致 SIGABRT）。
-            if (!nextvm::libfilter::should_process_lib(
-                    lib_name, verdict.decision, verdict.reason,
-                    g_load_monitor.load(std::memory_order_relaxed),
-                    ns_open_diag_enabled(), ns_lib_allow_hit(lib_name))) {
-                return false;
-            }
-        }
-    }
-
-    if (symtab == nullptr || strtab == nullptr) return false;
-    // 只有 .rela.dyn 的库（无 PLT 表）也必须处理。
-    if (rel_plt == nullptr && rela_plt == nullptr && rela_dyn == nullptr) return false;
-
-    // Verify symtab and strtab are actually readable memory
-    if (!is_address_readable(symtab, sizeof(ElfW(Sym))) ||
-        !is_address_readable(strtab, 1)) {
-        LOGW("Skipping %s: symtab(%p) or strtab(%p) not in readable memory",
-             lib_name, symtab, strtab);
-        return false;
-    }
-
-    // Also validate relocation table pointer
-    if (use_rela && rela_plt) {
-        if (!is_address_readable(rela_plt, sizeof(ElfW(Rela)))) {
-            LOGW("Skipping %s: rela_plt(%p) not readable", lib_name, rela_plt);
-            return false;
-        }
-    } else if (rel_plt) {
-        if (!is_address_readable(rel_plt, sizeof(ElfW(Rel)))) {
-            LOGW("Skipping %s: rel_plt(%p) not readable", lib_name, rel_plt);
-            return false;
-        }
-    }
-
-    // 两张重定位表共用同一套打槽逻辑（R2-6b：遍历已下沉到 core/got_patch）：
-    //   .rela.plt（DT_JMPREL，JUMP_SLOT）—— PLT 跳转
-    //   .rela.dyn（DT_RELA，GLOB_DAT）  —— 全局函数指针形式的外部调用
-#if defined(__aarch64__)
-    const bool is_aarch64 = true;
-#else
-    const bool is_aarch64 = false;
-#endif
-    if (use_rela) {
-        GotPatchCtx gctx;
-        gctx.lib_name = lib_name;
-        gctx.only_symbol = only_symbol;
-        gctx.applied_syms = applied_syms;
-        nextvm::gotpatch::for_each_reloc(layout, base_addr, is_aarch64, got_readable,
-                                         got_want_sym, got_on_hit, &gctx);
-        applied_here = gctx.applied_here;
-        applied_jmprel = gctx.applied_jmprel;
-        applied_rela_dyn = gctx.applied_rela_dyn;
-        applied_syms_n = gctx.applied_syms_n;
-    }
-
-    if (!use_rela && rel_plt != nullptr && rel_plt_size > 0) {
-        // Process REL entries (arm32, x86)
-        size_t count = rel_plt_size / sizeof(ElfW(Rel));
-        for (size_t i = 0; i < count; i++) {
-            const ElfW(Rel)& entry = rel_plt[i];
-            size_t sym_idx = ELF_R_SYM(entry.r_info);
-            if (sym_idx == 0) continue;
-
-            // Validate sym_idx access is safe
-            const ElfW(Sym)* sym_entry_ptr = &symtab[sym_idx];
-            if (!is_address_readable(sym_entry_ptr, sizeof(ElfW(Sym)))) continue;
-
-            uint32_t st_name = symtab[sym_idx].st_name;
-            const char* sym_name = strtab + st_name;
-            if (!is_address_readable(sym_name, 1)) continue;
-            if (sym_name[0] == '\0') continue;
-            // v87: single-symbol pass (CM libDexHelper.so mmap-only)
-            if (only_symbol != nullptr && strcmp(sym_name, only_symbol) != 0)
-                continue;
-            // 受限模式（诊断全量 / G3 白名单）：只 patch 允许的符号
-            if ((ns_open_diag_enabled() || ns_lib_allow_hit(lib_name)) &&
-                !ns_allow_symbol(sym_name))
-                continue;
-
-            for (int h = 0; h < g_hook_count; h++) {
-                if (strcmp(sym_name, g_hook_entries[h].symbol) == 0) {
-                    void** got_addr = reinterpret_cast<void**>(
-                        base_addr + entry.r_offset);
-                    if (patch_got_entry(got_addr, g_hook_entries[h].hook_func,
-                                       g_hook_entries[h].original_func)) {
-                        ++applied_here;
-                        if (applied_syms_n < 12) {
-                            if (applied_syms_n > 0) {
-                                strncat(applied_syms, ",",
-                                        sizeof(applied_syms) - strlen(applied_syms) - 1);
-                            }
-                            strncat(applied_syms, sym_name,
-                                    sizeof(applied_syms) - strlen(applied_syms) - 1);
-                            ++applied_syms_n;
-                        }
-                        LOGD("Hooked %s in %s (REL)", sym_name, lib_name);
-                    }
-                    break;
-                }
-            }
-        }
-    }
-
-    if (applied_here > 0) {
-        g_native_stats.libs_applied.fetch_add(1, std::memory_order_relaxed);
-        // 诊断：把"这个库实际打上了哪些符号"落盘。
-        // 只对 app/沙箱库写（量小），避免 1000+ 系统库把文件刷爆。
-        if (lib_name != nullptr && (std::strstr(lib_name, "/data/") != nullptr ||
-                                    std::strstr(lib_name, "virtual") != nullptr)) {
-            char line[384];
-            snprintf(line, sizeof(line),
-                     "patch syms: applied=%d jmprel=%d rela_dyn=%d lib=%s syms=[%s]\n",
-                     applied_here, applied_jmprel, applied_rela_dyn, lib_name, applied_syms);
-            ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
-        }
-    }
-    javacore_dump_io_syms(lib_name);
-    return applied_here > 0;
-}
 
 // Base addresses already processed by a patch pass. Libraries loaded
 // after nativeInit are patched by re-running the pass from the dlopen
@@ -1975,15 +1548,6 @@ static bool patch_library_got(uintptr_t base_addr, const char* lib_name,
 // v90 (diagnostic only, launch116): INIT 后 BSS 读取，见
 // nvdbg2/launch116/probe-design-v90-bss.md。FNV-1a 64 位指纹：
 // 只记 keybuf 指纹，不记原始 key 字节。
-static unsigned long long v90b_fnv1a64(const unsigned char* data,
-                                        size_t len) {
-    unsigned long long h = 14695981039346656037ULL;
-    for (size_t i = 0; i < len; i++) {
-        h ^= data[i];
-        h *= 1099511628211ULL;
-    }
-    return h;
-}
 
 // v90: 读一个壳库 INIT 后的 BSS 槽位并记一行 V90B BSS。
 // 只读不写；读前先过 is_address_readable（patch_got_entry 同款），
@@ -1992,283 +1556,15 @@ static unsigned long long v90b_fnv1a64(const unsigned char* data,
 //   DexHelper: BSS 页 = base + 0x15000；dexjni: base + 0x13000。
 //   +0x40 = pread#2 offset, +0x50 = keybuf#1（20 字节）,
 //   +0x7c = pread#1 offset, +0x80 = key 派生值（只记布尔）。
-static void v90b_read_bss(const char* name, uintptr_t base) {
-    if (base == 0) return;
-    const bool is_helper = strstr(name, "libDexHelper.so") != nullptr;
-    const uintptr_t bss = base + (is_helper ? 0x15000 : 0x13000);
-    const char* lib = is_helper ? "DexHelper" : "dexjni";
-    static std::atomic<int> s_helper_count{0};
-    static std::atomic<int> s_dexjni_count{0};
-    static std::atomic<bool> s_helper_capped{false};
-    static std::atomic<bool> s_dexjni_capped{false};
-    std::atomic<int>& count = is_helper ? s_helper_count : s_dexjni_count;
-    std::atomic<bool>& capped = is_helper ? s_helper_capped : s_dexjni_capped;
-    const int seq = count.fetch_add(1, std::memory_order_relaxed);
-    if (seq >= 8) {
-        if (!capped.exchange(true, std::memory_order_relaxed)) {
-            LOGI("V90B BSS CAP lib=%s", lib);
-        }
-        return;
-    }
-    const uintptr_t keybuf = bss + 0x50;
-    if (!is_address_readable(reinterpret_cast<const void*>(keybuf), 20)) {
-        LOGI("V90B BSS SKIP lib=%s seq=%d base=%p unreadable", lib, seq,
-             reinterpret_cast<void*>(base));
-        return;
-    }
-    unsigned int off40 = 0, off7c = 0, slot80 = 0;
-    bool off_ok = true;
-    if (is_address_readable(reinterpret_cast<const void*>(bss + 0x40), 4)) {
-        off40 = *reinterpret_cast<const volatile unsigned int*>(bss + 0x40);
-    } else {
-        off_ok = false;
-    }
-    if (is_address_readable(reinterpret_cast<const void*>(bss + 0x7c), 4)) {
-        off7c = *reinterpret_cast<const volatile unsigned int*>(bss + 0x7c);
-    } else {
-        off_ok = false;
-    }
-    if (is_address_readable(reinterpret_cast<const void*>(bss + 0x80), 4)) {
-        slot80 = *reinterpret_cast<const volatile unsigned int*>(bss + 0x80);
-    } else {
-        off_ok = false;
-    }
-    const unsigned char* kb =
-        reinterpret_cast<const unsigned char*>(keybuf);
-    bool all_zero = true;
-    for (int i = 0; i < 20; i++) {
-        if (kb[i] != 0) {
-            all_zero = false;
-            break;
-        }
-    }
-    const unsigned long long fp = v90b_fnv1a64(kb, 20);
-    LOGI("V90B BSS lib=%s seq=%d base=%p keybuf_zero=%d keybuf_fp=%llx "
-         "off40=%x off7c=%x slot80_zero=%d off_ok=%d",
-         lib, seq, reinterpret_cast<void*>(base), all_zero ? 1 : 0, fp,
-         off40, off7c, slot80 == 0 ? 1 : 0, off_ok ? 1 : 0);
-}
 
 /**
  * dl_iterate_phdr callback — called for each loaded shared object.
  * We find the PT_DYNAMIC segment and use it to locate GOT entries.
  */
-static int install_hooks_callback(struct dl_phdr_info* info, size_t /*size*/, void* /*data*/) {
-    if (info->dlpi_name == nullptr) return 0;
-    g_native_stats.libs_scanned.fetch_add(1, std::memory_order_relaxed);
-
-    // v90: INIT 后 BSS 读取。位置注意：必须放在 g_patched_bases
-    // early-return 之前——窗口块在 early-return 之后、只跑首见，
-    // 而 BSS 读要每 pass 都跑（时间线），故放此处。CM 门控用
-    // g_spoofed_package_name（回调里 v57 块的同款门控；第二匿名
-    // 命名空间的 g_sc_guest_pkg 在此位置不可见）。
-    if (g_v90_bss_probe &&
-        g_spoofed_package_name ==
-            "com.greenpoint.android.mc10086.activity" &&
-        (strstr(info->dlpi_name, "libDexHelper.so") != nullptr ||
-         strstr(info->dlpi_name, "libdexjni.so") != nullptr)) {
-        v90b_read_bss(info->dlpi_name, info->dlpi_addr);
-    }
-
-    // Already processed by an earlier pass — nothing to do.
-    if (info->dlpi_addr != 0 && g_patched_bases.count(info->dlpi_addr)) return 0;
-
-    const char* name = info->dlpi_name;
-
-    // Skip empty names (main executable) and our own library
-    if (name[0] == '\0') return 0;
-    if (strstr(name, "libnextvm") != nullptr) {
-        g_native_stats.libs_skipped_self.fetch_add(1, std::memory_order_relaxed);
-        return 0;
-    }
-
-    // v87: open the mmap-probe window when a shell loader lib first
-    // appears in the link map. Set before every early return below so
-    // even the v57-exempt CM libDexHelper.so opens the window.
-    if (strstr(name, "libDexHelper.so") != nullptr ||
-        strstr(name, "libdexjni.so") != nullptr) {
-        g_v87_window_open.store(true, std::memory_order_relaxed);
-    }
-
-    // v89: own window flag, same position (before every early return).
-    // CM path mirrors v87; probe-all (noise) path opens on the first
-    // callback for any library, so a non-CM guest can prove liveness.
-    // The flag gate (g_v89_syscall) is checked at use time, not here,
-    // so opening the flag itself is harmless without the flag file.
-    if (strstr(name, "libDexHelper.so") != nullptr ||
-        strstr(name, "libdexjni.so") != nullptr) {
-        if (!g_v89_window_open.exchange(true, std::memory_order_relaxed)) {
-            LOGI("V89 WINDOW opened by=%s", name);
-        }
-    } else if (g_v87_probe_all) {
-        if (!g_v89_window_open.exchange(true, std::memory_order_relaxed)) {
-            LOGI("V89 WINDOW opened (probe-all) by=%s", name);
-        }
-    }
-
-    // Skip the linker itself
-    if (strstr(name, "linker") != nullptr) {
-        g_native_stats.libs_skipped_system.fetch_add(1, std::memory_order_relaxed);
-        return 0;
-    }
-
-    // Skip vDSO and other kernel-mapped objects (no valid GOT to patch)
-    if (strstr(name, "vdso") != nullptr) {
-        g_native_stats.libs_skipped_system.fetch_add(1, std::memory_order_relaxed);
-        return 0;
-    }
-    if (strstr(name, "[vdso]") != nullptr) {
-        g_native_stats.libs_skipped_system.fetch_add(1, std::memory_order_relaxed);
-        return 0;
-    }
-
-    // v57: never GOT-patch the CM guest's SecNeo mini-linker stub for
-    // file I/O — its post-load file/JNI plumbing must stay pristine
-    // (see the g_proc_spoof_suspended note above). Keyed to the armed
-    // guest so other guests' libDexHelper.so (e.g. Unicom's) is
-    // unaffected. v87 exception: patch ONLY the mmap entry, so the
-    // Tier 1 probe can see the loader's own mappings; every other
-    // symbol stays exempt. v89 extends the exception to mprotect so
-    // the GOT control witness can see the stub's PLT mprotect calls;
-    // raw-svc calls from the stub stay invisible to GOT hooks by nature.
-    if (strstr(name, "libDexHelper.so") != nullptr &&
-        g_spoofed_package_name ==
-            "com.greenpoint.android.mc10086.activity") {
-        LOGI("install_hooks: libDexHelper.so mmap+mprotect-only patch "
-             "(SecNeo stub exempt from file-I/O hooks, pkg=%s)",
-             g_spoofed_package_name.c_str());
-        const ElfW(Dyn)* dynamic = nullptr;
-        for (int i = 0; i < info->dlpi_phnum; i++) {
-            if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) {
-                dynamic = reinterpret_cast<const ElfW(Dyn)*>(
-                    info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
-                break;
-            }
-        }
-        if (dynamic != nullptr) {
-            patch_library_got(info->dlpi_addr, name, dynamic, "mmap");
-            patch_library_got(info->dlpi_addr, name, dynamic, "mprotect");
-        }
-        g_native_stats.libs_patched.fetch_add(1, std::memory_order_relaxed);
-        if (info->dlpi_addr != 0) g_patched_bases.insert(info->dlpi_addr);
-        return 0;
-    }
-
-    // Skip libraries that commonly have RELRO-protected GOTs causing issues.
-    // 例外：加载监视名单内的库必须继续（否则 M1 永远打不上 libart 的 android_dlopen_ext）。
-    {
-        if (nextvm::libfilter::is_hardcoded_skip_lib(
-                name, g_load_monitor.load(std::memory_order_relaxed))) {
-            g_native_stats.libs_skipped_system.fetch_add(1, std::memory_order_relaxed);
-            return 0;
-        }
-    }
-    if (strstr(name, "libhwbinder") != nullptr) {
-        g_native_stats.libs_skipped_system.fetch_add(1, std::memory_order_relaxed);
-        return 0;
-    }
-
-    // Find PT_DYNAMIC segment
-    const ElfW(Dyn)* dynamic = nullptr;
-    for (int i = 0; i < info->dlpi_phnum; i++) {
-        if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) {
-            dynamic = reinterpret_cast<const ElfW(Dyn)*>(
-                info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
-            break;
-        }
-    }
-
-    if (dynamic != nullptr) {
-        // 白名单未下发时系统库先被跳过；记入 g_skipped_libs，等 nativeSetLibAllow
-        // 下发后由 repatch_loaded_libs() 重评（配置晚于库加载，这是事实时序）。
-        const bool applied = patch_library_got(info->dlpi_addr, name, dynamic);
-        // libs_patched 维持旧语义：过回调即计数（不管是否真打上槽），基线判据依赖它
-        g_native_stats.libs_patched.fetch_add(1, std::memory_order_relaxed);
-        if (applied || ns_lib_allow_configured()) {
-            if (info->dlpi_addr != 0) g_patched_bases.insert(info->dlpi_addr);
-        } else if (info->dlpi_addr != 0) {
-            g_skipped_libs.insert(info->dlpi_addr);
-            g_skipped_names[info->dlpi_addr] = name;
-        }
-        return 0;
-    }
-
-    g_native_stats.libs_patched.fetch_add(1, std::memory_order_relaxed);
-    if (info->dlpi_addr != 0) g_patched_bases.insert(info->dlpi_addr);
-
-    return 0;
-}
 
 /**
  * Install GOT/PLT hooks into all currently loaded shared objects.
  */
-static bool install_plt_hooks() {
-    LOGI("Installing PLT hooks via GOT patching...");
-
-    // Resolve original function pointers first (before hooking)
-    if (!real_open)
-        real_open = (orig_open_t)dlsym(RTLD_DEFAULT, "open");
-    if (!real_openat)
-        real_openat = (orig_openat_t)dlsym(RTLD_DEFAULT, "openat");
-    if (!real_access)
-        real_access = (orig_access_t)dlsym(RTLD_DEFAULT, "access");
-    if (!real_stat)
-        real_stat = (orig_stat_t)dlsym(RTLD_DEFAULT, "stat");
-    if (!real_lstat)
-        real_lstat = (orig_lstat_t)dlsym(RTLD_DEFAULT, "lstat");
-    if (!real_readlink)
-        real_readlink = (orig_readlink_t)dlsym(RTLD_DEFAULT, "readlink");
-    if (!real_fopen)
-        real_fopen = (orig_fopen_t)dlsym(RTLD_DEFAULT, "fopen");
-    if (!real_system_property_get)
-        real_system_property_get = (orig_system_property_get_t)dlsym(
-            RTLD_DEFAULT, "__system_property_get");
-    if (!real_dlopen)
-        real_dlopen = (orig_dlopen_t)dlsym(RTLD_DEFAULT, "dlopen");
-    if (!real_android_dlopen_ext)
-        real_android_dlopen_ext = (orig_android_dlopen_ext_t)dlsym(
-            RTLD_DEFAULT, "android_dlopen_ext");
-    if (!real_dl_iterate_phdr)
-        real_dl_iterate_phdr = (orig_dl_iterate_phdr_t)dlsym(
-            RTLD_DEFAULT, "dl_iterate_phdr");
-    if (!real_ptrace)
-        real_ptrace = (orig_ptrace_t)dlsym(RTLD_DEFAULT, "ptrace");
-    if (!real_syscall)
-        real_syscall = (orig_syscall_t)dlsym(RTLD_DEFAULT, "syscall");
-    if (!real_fork)
-        real_fork = (orig_fork_t)dlsym(RTLD_DEFAULT, "fork");
-    if (!real_opendir)
-        real_opendir = (orig_opendir_t)dlsym(RTLD_DEFAULT, "opendir");
-    real_mkdir = (orig_mkdir_t)dlsym(RTLD_DEFAULT, "mkdir");
-    real_mkdirat = (orig_mkdirat_t)dlsym(RTLD_DEFAULT, "mkdirat");
-    real_unlink = (orig_unlink_t)dlsym(RTLD_DEFAULT, "unlink");
-    real_unlinkat = (orig_unlinkat_t)dlsym(RTLD_DEFAULT, "unlinkat");
-    real_rename = (orig_rename_t)dlsym(RTLD_DEFAULT, "rename");
-    if (!real_mmap)
-        real_mmap = (orig_mmap_t)dlsym(RTLD_DEFAULT, "mmap");
-    if (!real_mprotect)
-        real_mprotect = (orig_mprotect_t)dlsym(RTLD_DEFAULT, "mprotect");
-    if (!real_connect)
-        real_connect = (orig_connect_t)dlsym(RTLD_DEFAULT, "connect");
-    if (!real_getaddrinfo)
-        real_getaddrinfo =
-            (orig_getaddrinfo_t)dlsym(RTLD_DEFAULT, "getaddrinfo");
-
-    if (!real_open || !real_openat || !real_access || !real_stat ||
-        !real_connect || !real_getaddrinfo) {
-        LOGE("Failed to resolve one or more libc functions via dlsym");
-        return false;
-    }
-
-    // Iterate all loaded libraries and patch GOT entries
-    {
-        std::lock_guard<std::mutex> lock(g_patch_mutex);
-        dl_iterate_phdr(install_hooks_callback, nullptr);
-    }
-
-    LOGI("PLT hooks installed successfully");
-    return true;
-}
 
 // Seccomp raw-syscall diagnostic: forward declaration (impl below).
 // Refreshed after every late-patch pass so libraries loaded by the
@@ -2279,54 +1575,6 @@ static void sc_refresh_modules();
  * 白名单下发后，重评"因白名单尚未下发而跳过"的库（只对命中的库补 patch）。
  * 这是 g_skipped_libs 的唯一消费点；无命中则零开销。
  */
-static void repatch_loaded_libs() {
-    if (!g_initialized) return;
-    std::vector<std::pair<uintptr_t, std::string>> todo;
-    {
-        std::lock_guard<std::mutex> lock(g_allow_mutex);
-        if (g_lib_allow_libs.empty()) return;
-        for (const auto& kv : g_skipped_names) {
-            if (ns_lib_allow_hit_locked(kv.second.c_str())) todo.emplace_back(kv.first, kv.second);
-        }
-    }
-    if (todo.empty()) return;
-
-    size_t patched = 0;
-    for (const auto& item : todo) {
-        struct Ctx {
-            uintptr_t base;
-            bool applied;
-        } ctx{item.first, false};
-        dl_iterate_phdr(
-            [](struct dl_phdr_info* info, size_t, void* data) -> int {
-                Ctx* c = static_cast<Ctx*>(data);
-                if (info->dlpi_addr != c->base) return 0;
-                const ElfW(Dyn)* dyn = nullptr;
-                for (int i = 0; i < info->dlpi_phnum; i++) {
-                    if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) {
-                        dyn = reinterpret_cast<const ElfW(Dyn)*>(
-                            info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
-                        break;
-                    }
-                }
-                if (dyn != nullptr) {
-                    c->applied = patch_library_got(info->dlpi_addr, info->dlpi_name, dyn);
-                    if (c->applied) g_patched_bases.insert(info->dlpi_addr);
-                }
-                return 1;
-            },
-            &ctx);
-        if (ctx.applied) ++patched;
-    }
-    {
-        std::lock_guard<std::mutex> lock(g_allow_mutex);
-        for (const auto& item : todo) {
-            g_skipped_libs.erase(item.first);
-            g_skipped_names.erase(item.first);
-        }
-    }
-    LOGI("repatch_loaded_libs: candidates=%zu patched=%zu", todo.size(), patched);
-}
 
 /**
  * F1+F2：在 dlopen 返回点**只 patch 刚加载的那一个库**。
@@ -2340,69 +1588,11 @@ static void repatch_loaded_libs() {
  * 此时若阻塞等待会与 `dlopen` 的 linker 锁形成死锁。拿不到就返回 `kLocked`，由调用方投异步。
  */
 namespace {
-struct JustLoadedCtx {
-    char base[256];
-    bool patched;
-};
 }  // namespace
 
-static int patch_just_loaded_cb(struct dl_phdr_info* info, size_t, void* data) {
-    JustLoadedCtx* c = static_cast<JustLoadedCtx*>(data);
-    if (info->dlpi_name == nullptr || info->dlpi_name[0] == '\0') return 0;
-    if (!nextvm::libname::tail_match(info->dlpi_name, c->base)) return 0;
-    const ElfW(Dyn)* dyn = nullptr;
-    for (int i = 0; i < info->dlpi_phnum; i++) {
-        if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) {
-            dyn = reinterpret_cast<const ElfW(Dyn)*>(
-                info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
-            break;
-        }
-    }
-    if (dyn != nullptr) {
-        c->patched = patch_library_got(info->dlpi_addr, info->dlpi_name, dyn);
-        if (info->dlpi_addr != 0) g_patched_bases.insert(info->dlpi_addr);
-    }
-    return 1;  // 找到即停
-}
 
 // 观察器（无功能副作用）：非 ELF 后缀的加载（这些本来就不在 dl_iterate_phdr 里）
-static bool looks_like_non_elf(const char* filename) {
-    if (filename == nullptr) return false;
-    return strstr(filename, ".dex") != nullptr || strstr(filename, ".oat") != nullptr ||
-           strstr(filename, ".vdex") != nullptr || strstr(filename, ".apk") != nullptr ||
-           strstr(filename, ".art") != nullptr;
-}
 
-static JustLoadedResult patch_just_loaded(const char* filename) {
-    if (filename == nullptr || filename[0] == '\0' || !g_initialized) {
-        return JustLoadedResult::kNotFound;
-    }
-    std::unique_lock<std::mutex> lock(g_patch_mutex, std::try_to_lock);
-    if (!lock.owns_lock()) {
-        g_native_stats.sync_miss_locked.fetch_add(1, std::memory_order_relaxed);
-        return JustLoadedResult::kLocked;   // 异步 pass 正在跑：交给它
-    }
-
-    JustLoadedCtx c{};
-    nextvm::libname::basename_of(filename, c.base, sizeof(c.base));
-    if (c.base[0] == '\0') return JustLoadedResult::kNotFound;
-
-    const auto t0 = std::chrono::steady_clock::now();
-    dl_iterate_phdr(patch_just_loaded_cb, &c);
-    const auto us = static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::steady_clock::now() - t0).count());
-
-    g_native_stats.sync_patch_calls.fetch_add(1, std::memory_order_relaxed);
-    if (us > 5000) g_native_stats.sync_patch_slow.fetch_add(1, std::memory_order_relaxed);
-    if (c.patched) return JustLoadedResult::kPatched;
-
-    g_native_stats.sync_miss_notfound.fetch_add(1, std::memory_order_relaxed);
-    if (looks_like_non_elf(filename)) {
-        g_native_stats.sync_miss_dex.fetch_add(1, std::memory_order_relaxed);
-    }
-    return JustLoadedResult::kNotFound;
-}
 
 /**
  * Re-run the GOT patch pass so libraries loaded after nativeInit
@@ -2410,29 +1600,6 @@ static JustLoadedResult patch_just_loaded(const char* filename) {
  * same hooks as startup libraries. Idempotent: libraries already
  * processed are skipped via g_patched_bases.
  */
-static void patch_newly_loaded_libraries() {
-    static thread_local bool in_pass = false;
-    if (in_pass || !g_initialized) return;
-    in_pass = true;
-
-    size_t added = 0;
-    {
-        std::lock_guard<std::mutex> lock(g_patch_mutex);
-        size_t before = g_patched_bases.size();
-        dl_iterate_phdr(install_hooks_callback, nullptr);
-        added = g_patched_bases.size() - before;
-    }
-    if (added > 0) {
-        LOGI("Late-patch: GOT hooks applied to %zu newly loaded librar%s",
-             added, added == 1 ? "y" : "ies");
-    }
-    g_native_stats.late_passes.fetch_add(1, std::memory_order_relaxed);
-    g_native_stats.late_libs_added.fetch_add(
-        static_cast<int>(added), std::memory_order_relaxed);
-
-    sc_refresh_modules();
-    in_pass = false;
-}
 
 /**
  * 异步 patch 线程（2026-11-29）。
@@ -2441,56 +1608,7 @@ static void patch_newly_loaded_libraries() {
  * 从而把 `dlopen` 返回点还给调用方（GPU/ART/WebView 的初始化时序不再被打断）。
  * 等待上限 200ms 只是兜底（正常情况下 notify 立刻唤醒，延迟几十 µs）。
  */
-static void patch_thread_main() {
-    for (;;) {
-        {
-            std::unique_lock<std::mutex> lk(g_patch_req_mu);
-            g_patch_req_cv.wait_for(lk, std::chrono::milliseconds(200), [] {
-                return g_patch_dirty.load(std::memory_order_acquire);
-            });
-            if (!g_patch_dirty.exchange(false, std::memory_order_acq_rel)) continue;
-        }
-        // 去抖：等到"连续 kPatchQuietMs 无新请求"再开跑，总等待不超过 kPatchMaxWaitMs。
-        // 这样 app 启动期间成百上千次 dlopen 会被合并成少数几趟 pass。
-        {
-            const auto start = std::chrono::steady_clock::now();
-            int quiet_ms = 0;
-            while (quiet_ms < kPatchQuietMs) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                if (g_patch_dirty.exchange(false, std::memory_order_acq_rel)) {
-                    quiet_ms = 0;  // 又有新请求：重新计时
-                } else {
-                    quiet_ms += 10;
-                }
-                const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                        std::chrono::steady_clock::now() - start)
-                                        .count();
-                if (waited >= kPatchMaxWaitMs) break;
-            }
-            g_patch_dirty.store(false, std::memory_order_release);
-        }
-        const uint64_t n = g_patch_passes.fetch_add(1, std::memory_order_relaxed) + 1;
-        patch_newly_loaded_libraries();
-        // 每 20 次打一行，避免刷爆 hook-syms.log
-        if (n == 1 || n % 20 == 0) {
-            char line[192];
-            snprintf(line, sizeof(line),
-                     "patch async pass #%llu req=%llu done\n",
-                     static_cast<unsigned long long>(n),
-                     static_cast<unsigned long long>(
-                         g_patch_requests.load(std::memory_order_relaxed)));
-            ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
-        }
-    }
-}
 
-static void start_patch_thread_once() {
-    static std::atomic<bool> started{false};
-    if (started.exchange(true)) return;
-    std::thread(patch_thread_main).detach();
-    ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log",
-                       "patch async thread started\n");
-}
 
 // ==================== Java 层 open/access 环形缓冲 ====================
 // 类型与声明在 state.h（N-1 搬出）；锁由调用方持有。
@@ -6635,74 +5753,9 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeIsInitialized(
 
 // Original native implementation saved via method registration replacement
 
-// Type alias matching ART's native signature for Runtime.nativeLoad
-// static jni: (JNIEnv*, jclass, jstring filename, jobject classLoader, jclass caller) -> jstring
-typedef jstring (*NativeLoadFn)(JNIEnv*, jclass, jstring, jobject, jclass);
+// Type alias matching ART's native signature for Runtime.nativeLoad（NativeLoadFn 已随
+// install/runtime_load.cpp 迁走：见该文件顶部）
 
-static jstring hooked_nativeLoad(JNIEnv* env, jclass runtimeClass,
-                                  jstring filename, jobject classLoader, jclass caller) {
-    if (caller == nullptr) {
-        LOGI("Runtime.nativeLoad intercepted with null caller — fixing");
-
-        // Strategy 1: Derive a class from the classLoader
-        if (classLoader != nullptr) {
-            // Try ClassLoader.loadClass("java.lang.Object") to get a valid Class
-            jclass clsLoaderClass = env->GetObjectClass(classLoader);
-            if (clsLoaderClass != nullptr) {
-                jmethodID loadClassMethod = env->GetMethodID(
-                    clsLoaderClass, "loadClass",
-                    "(Ljava/lang/String;)Ljava/lang/Class;");
-                if (loadClassMethod != nullptr) {
-                    jstring objClassName = env->NewStringUTF("java.lang.Object");
-                    if (objClassName != nullptr) {
-                        // Clear any pending exception before calling loadClass
-                        if (env->ExceptionCheck()) env->ExceptionClear();
-
-                        jobject loadedClass = env->CallObjectMethod(
-                            classLoader, loadClassMethod, objClassName);
-                        env->DeleteLocalRef(objClassName);
-
-                        if (env->ExceptionCheck()) {
-                            env->ExceptionClear();
-                        } else if (loadedClass != nullptr) {
-                            caller = static_cast<jclass>(loadedClass);
-                            LOGI("Runtime.nativeLoad: fixed null caller via classLoader → java.lang.Object");
-                        }
-                    }
-                }
-                env->DeleteLocalRef(clsLoaderClass);
-            }
-        }
-
-        // Strategy 2: Fallback — use java.lang.Runtime itself as the caller
-        if (caller == nullptr) {
-            caller = runtimeClass;
-            LOGI("Runtime.nativeLoad: fixed null caller → java.lang.Runtime (fallback)");
-        }
-    }
-
-    // Call original implementation
-    if (g_orig_nativeLoad_fn != nullptr) {
-        jstring result = ((NativeLoadFn)g_orig_nativeLoad_fn)(
-            env, runtimeClass, filename, classLoader, caller);
-        // 加载可能带来新库（如壳的 libDexHelper.so）。这里原先是**全量** patch：
-        // 每次 System.loadLibrary 都遍历一遍全部库，实测探针启动期就贡献 18 趟
-        // late_passes（真正的 dirty 只有 0 趟，sync_locked=0）。
-        // 改为与 dlopen 路径一致的**同步单库**；定位失败也无妨，后续 dlopen/pass 会补。
-        if (filename != nullptr) {
-            const char* cname = env->GetStringUTFChars(filename, nullptr);
-            if (cname != nullptr) {
-                patch_just_loaded(cname);
-                env->ReleaseStringUTFChars(filename, cname);
-            }
-        }
-        return result;
-    }
-
-    // If we somehow don't have the original, try dlsym as last resort
-    LOGE("Runtime.nativeLoad: no original function pointer — cannot forward call");
-    return nullptr;
-}
 
 /**
  * Install the Runtime.nativeLoad hook using RegisterNatives.
@@ -6712,88 +5765,6 @@ static jstring hooked_nativeLoad(JNIEnv* env, jclass runtimeClass,
  * 2. Save original nativeLoad function pointer via GetMethodID + JNI internal lookup
  * 3. Register our hooked version via RegisterNatives
  */
-static bool installNativeLoadHook(JNIEnv* env) {
-    // Find java.lang.Runtime
-    jclass runtimeClass = env->FindClass("java/lang/Runtime");
-    if (runtimeClass == nullptr) {
-        LOGE("installNativeLoadHook: cannot find java/lang/Runtime");
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        return false;
-    }
-
-    // Try to get the original native function pointer from libart.so
-    // The symbol name varies by ART version but we try the common ones
-    void* libart = dlopen("libart.so", RTLD_NOLOAD);
-    if (libart == nullptr) {
-        LOGW("installNativeLoadHook: libart.so not found via RTLD_NOLOAD, trying dlopen");
-        libart = dlopen("libart.so", RTLD_NOW);
-    }
-
-    if (libart != nullptr) {
-        // ART internal symbol for Runtime_nativeLoad (static JNI method)
-        // Try multiple symbol names as it varies across Android versions
-        const char* symbols[] = {
-            "_ZN3artL18Runtime_nativeLoadEP7_JNIEnvP7_jclassP8_jstringP8_jobjectS5_",
-            "Runtime_nativeLoad",
-            nullptr
-        };
-
-        for (int i = 0; symbols[i] != nullptr; i++) {
-            g_orig_nativeLoad_fn = dlsym(libart, symbols[i]);
-            if (g_orig_nativeLoad_fn != nullptr) {
-                LOGI("installNativeLoadHook: found original at symbol '%s'", symbols[i]);
-                break;
-            }
-        }
-    }
-
-    if (g_orig_nativeLoad_fn == nullptr) {
-        // Fallback: use env->GetMethodID to verify the method exists,
-        // then rely on RegisterNatives to stash the original internally.
-        // We'll use a JNI trick: register, then we ARE the native now.
-        // To call original, we need the old function pointer.
-        // Without it, we try a different approach — call doLoad on Runtime directly.
-
-        // Try using JNI GetStaticMethodID to verify method exists
-        jmethodID nativeLoadMethod = env->GetStaticMethodID(
-            runtimeClass, "nativeLoad",
-            "(Ljava/lang/String;Ljava/lang/ClassLoader;Ljava/lang/Class;)Ljava/lang/String;");
-        if (nativeLoadMethod == nullptr) {
-            LOGE("installNativeLoadHook: Runtime.nativeLoad method not found");
-            if (env->ExceptionCheck()) env->ExceptionClear();
-            env->DeleteLocalRef(runtimeClass);
-            return false;
-        }
-
-        // Without the original symbol, we can still hook but won't be able to forward.
-        // Use a wrapper approach: save the method ID and call via JNI CallStatic
-        // But this would recursively call our hook... So we MUST have the original.
-        LOGE("installNativeLoadHook: cannot find original native symbol in libart.so");
-        env->DeleteLocalRef(runtimeClass);
-        return false;
-    }
-
-    // Register our hooked version
-    JNINativeMethod methods[] = {
-        {
-            const_cast<char*>("nativeLoad"),
-            const_cast<char*>("(Ljava/lang/String;Ljava/lang/ClassLoader;Ljava/lang/Class;)Ljava/lang/String;"),
-            reinterpret_cast<void*>(hooked_nativeLoad)
-        }
-    };
-
-    jint result = env->RegisterNatives(runtimeClass, methods, 1);
-    env->DeleteLocalRef(runtimeClass);
-
-    if (result != JNI_OK) {
-        LOGE("installNativeLoadHook: RegisterNatives failed with code %d", result);
-        g_orig_nativeLoad_fn = nullptr;
-        return false;
-    }
-
-    LOGI("installNativeLoadHook: SUCCESS — Runtime.nativeLoad hooked via RegisterNatives");
-    return true;
-}
 
 /**
  * JNI bridge for NativeHookBridge.nativeInstallRuntimeLoadHook()
