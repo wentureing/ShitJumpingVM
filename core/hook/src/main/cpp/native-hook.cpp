@@ -53,6 +53,7 @@
 #include "procspoof/procspoof_api.h"
 #include "seccomp/seccomp_api.h"
 #include "javaio/javaio_api.h"
+#include "bridge/bridge_api.h"
 
 namespace mapsline = nextvm::mapsline;
 // 诊断白名单（由 core/common/src/main/resources/diag_channels.tsv 生成，勿手改）
@@ -628,6 +629,7 @@ JNIEXPORT jboolean JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeInit(
     JNIEnv* env, jobject thiz)
 {
+    JNI_ENTRY_ONCE("nativeInit");
     (void)env; (void)thiz;
     std::lock_guard<std::mutex> lock(g_mutex);
 
@@ -637,6 +639,7 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeInit(
     }
 
     LOGI("Initializing NEXTVM native hook engine...");
+    jni_selfcheck();
 
     // Install PLT hooks via GOT patching
     g_hooks_installed = install_plt_hooks();
@@ -660,6 +663,7 @@ JNIEXPORT jstring JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeGetFsStats(
     JNIEnv* env, jobject thiz)
 {
+    JNI_ENTRY_ONCE("nativeGetFsStats");
     (void)thiz;
     char buf[320];
     snprintf(buf, sizeof(buf),
@@ -681,6 +685,7 @@ JNIEXPORT jstring JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeGetHookStats(
     JNIEnv* env, jobject thiz)
 {
+    JNI_ENTRY_ONCE("nativeGetHookStats");
     (void)thiz;
     char buf[768];
     diag_format_hook_stats(buf, sizeof(buf));
@@ -693,6 +698,7 @@ JNIEXPORT jboolean JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativePatchNewlyLoaded(
     JNIEnv* env, jobject thiz)
 {
+    JNI_ENTRY_ONCE("nativePatchNewlyLoaded");
     (void)env;
     (void)thiz;
     if (!g_initialized) return JNI_FALSE;
@@ -706,6 +712,7 @@ JNIEXPORT void JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeSetLibAllow(
     JNIEnv* env, jobject thiz, jstring pkgAllow, jstring libAllow, jstring symAllow)
 {
+    JNI_ENTRY_ONCE("nativeSetLibAllow");
     (void)thiz;
     auto toStd = [env](jstring s) -> std::string {
         if (s == nullptr) return {};
@@ -744,6 +751,7 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeSetLibAllow(
  */
 extern "C" JNIEXPORT void JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeSetDiagRoots(JNIEnv* env, jclass, jstring csv) {
+    JNI_ENTRY_ONCE("nativeSetDiagRoots");
     if (csv == nullptr) return;
     const char* raw = env->GetStringUTFChars(csv, nullptr);
     if (raw == nullptr) return;
@@ -769,6 +777,7 @@ JNIEXPORT void JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeSetLoadMonitor(
     JNIEnv* env, jobject thiz, jboolean enable)
 {
+    JNI_ENTRY_ONCE("nativeSetLoadMonitor");
     (void)env; (void)thiz;
     const bool on = enable == JNI_TRUE;
     g_load_monitor.store(on, std::memory_order_relaxed);
@@ -788,6 +797,7 @@ JNIEXPORT jstring JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeGetFsRecent(
     JNIEnv* env, jobject thiz)
 {
+    JNI_ENTRY_ONCE("nativeGetFsRecent");
     (void)thiz;
     std::string out;
     {
@@ -809,6 +819,7 @@ JNIEXPORT void JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeResetFsStats(
     JNIEnv* env, jobject thiz)
 {
+    JNI_ENTRY_ONCE("nativeResetFsStats");
     (void)env; (void)thiz;
     g_fs_mkdir_stats.reset();
     g_fs_opendir_stats.reset();
@@ -823,6 +834,7 @@ JNIEXPORT void JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeAddPathRedirection(
     JNIEnv* env, jobject thiz, jstring sourcePath, jstring targetPath)
 {
+    JNI_ENTRY_ONCE("nativeAddPathRedirection");
     (void)thiz;
     const char* src = env->GetStringUTFChars(sourcePath, nullptr);
     const char* tgt = env->GetStringUTFChars(targetPath, nullptr);
@@ -844,6 +856,7 @@ JNIEXPORT void JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeRemovePathRedirection(
     JNIEnv* env, jobject thiz, jstring sourcePath)
 {
+    JNI_ENTRY_ONCE("nativeRemovePathRedirection");
     (void)thiz;
     const char* src = env->GetStringUTFChars(sourcePath, nullptr);
 
@@ -863,6 +876,7 @@ JNIEXPORT void JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeClearPathRedirections(
     JNIEnv* env, jobject thiz)
 {
+    JNI_ENTRY_ONCE("nativeClearPathRedirections");
     (void)env; (void)thiz;
     std::lock_guard<std::mutex> lock(g_mutex);
     g_path_redirects.clear();
@@ -877,6 +891,7 @@ JNIEXPORT void JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeSpoofProcSelf(
     JNIEnv* env, jobject thiz, jint pid, jstring packageName)
 {
+    JNI_ENTRY_ONCE("nativeSpoofProcSelf");
     (void)thiz;
     const char* pkg = env->GetStringUTFChars(packageName, nullptr);
     if (pkg) {
@@ -932,6 +947,7 @@ JNIEXPORT void JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeSetProcSpoofSuspended(
     JNIEnv* env, jobject thiz, jboolean suspended)
 {
+    JNI_ENTRY_ONCE("nativeSetProcSpoofSuspended");
     (void)env; (void)thiz;
     g_proc_spoof_suspended.store(suspended == JNI_TRUE,
                                   std::memory_order_relaxed);
@@ -954,6 +970,7 @@ JNIEXPORT jstring JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeReadRealMaps(
     JNIEnv* env, jclass clazz)
 {
+    JNI_ENTRY_ONCE("nativeReadRealMaps");
     (void)clazz;
     int fd = (int)syscall(SYS_openat, AT_FDCWD, "/proc/self/maps",
                           O_RDONLY | O_CLOEXEC);
@@ -992,6 +1009,7 @@ JNIEXPORT void JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeSetProcessName(
     JNIEnv* env, jobject thiz, jstring name)
 {
+    JNI_ENTRY_ONCE("nativeSetProcessName");
     (void)thiz;
     const char* n = env->GetStringUTFChars(name, nullptr);
     if (n) {
@@ -4540,6 +4558,7 @@ JNIEXPORT void JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeArmSeccompDiag(
     JNIEnv* env, jobject thiz, jstring logPath)
 {
+    JNI_ENTRY_ONCE("nativeArmSeccompDiag");
     (void)thiz;
     const char* p = env->GetStringUTFChars(logPath, nullptr);
     if (p) {
@@ -4559,6 +4578,7 @@ JNIEXPORT jstring JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeDumpConnectProbe(
     JNIEnv* env, jobject thiz)
 {
+    JNI_ENTRY_ONCE("nativeDumpConnectProbe");
     (void)thiz;
     int head = g_v148_ring.head();
     int upto = g_v148_ring.drained();
@@ -4605,6 +4625,7 @@ JNIEXPORT void JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeSpoofSystemProperty(
     JNIEnv* env, jobject thiz, jstring key, jstring value)
 {
+    JNI_ENTRY_ONCE("nativeSpoofSystemProperty");
     (void)thiz;
     const char* k = env->GetStringUTFChars(key, nullptr);
     const char* v = env->GetStringUTFChars(value, nullptr);
@@ -4626,6 +4647,7 @@ JNIEXPORT void JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeHidePath(
     JNIEnv* env, jobject thiz, jstring path)
 {
+    JNI_ENTRY_ONCE("nativeHidePath");
     (void)thiz;
     const char* p = env->GetStringUTFChars(path, nullptr);
     if (p) {
@@ -4643,6 +4665,7 @@ JNIEXPORT void JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeUnhidePath(
     JNIEnv* env, jobject thiz, jstring path)
 {
+    JNI_ENTRY_ONCE("nativeUnhidePath");
     (void)thiz;
     const char* p = env->GetStringUTFChars(path, nullptr);
     if (p) {
@@ -4660,6 +4683,7 @@ JNIEXPORT void JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeCleanup(
     JNIEnv* env, jobject thiz)
 {
+    JNI_ENTRY_ONCE("nativeCleanup");
     (void)env; (void)thiz;
     std::lock_guard<std::mutex> lock(g_mutex);
     g_path_redirects.clear();
@@ -4680,6 +4704,7 @@ JNIEXPORT void JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeSetHostDataPrefix(
     JNIEnv* env, jobject thiz, jstring prefix)
 {
+    JNI_ENTRY_ONCE("nativeSetHostDataPrefix");
     (void)thiz;
     const char* p = env->GetStringUTFChars(prefix, nullptr);
     if (p) {
@@ -4696,6 +4721,7 @@ JNIEXPORT void JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeSetVirtualDataRoot(
     JNIEnv* env, jobject thiz, jstring root)
 {
+    JNI_ENTRY_ONCE("nativeSetVirtualDataRoot");
     (void)thiz;
     const char* r = env->GetStringUTFChars(root, nullptr);
     if (r) {
@@ -4712,6 +4738,7 @@ JNIEXPORT jint JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeGetRedirectCount(
     JNIEnv* env, jobject thiz)
 {
+    JNI_ENTRY_ONCE("nativeGetRedirectCount");
     (void)env; (void)thiz;
     return static_cast<jint>(g_path_redirects.size());
 }
@@ -4723,6 +4750,7 @@ JNIEXPORT jint JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeGetPropertySpoofCount(
     JNIEnv* env, jobject thiz)
 {
+    JNI_ENTRY_ONCE("nativeGetPropertySpoofCount");
     (void)env; (void)thiz;
     return static_cast<jint>(g_property_spoofs.size());
 }
@@ -4734,6 +4762,7 @@ JNIEXPORT jboolean JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeIsInitialized(
     JNIEnv* env, jobject thiz)
 {
+    JNI_ENTRY_ONCE("nativeIsInitialized");
     (void)env; (void)thiz;
     return g_initialized ? JNI_TRUE : JNI_FALSE;
 }
@@ -4775,6 +4804,7 @@ JNIEXPORT jboolean JNICALL
 Java_com_nextvm_core_hook_NativeHookBridge_nativeInstallRuntimeLoadHook(
     JNIEnv* env, jobject thiz)
 {
+    JNI_ENTRY_ONCE("nativeInstallRuntimeLoadHook");
     (void)thiz;
     return installNativeLoadHook(env) ? JNI_TRUE : JNI_FALSE;
 }
@@ -4998,6 +5028,7 @@ JNIEXPORT jboolean JNICALL
 Java_com_nextvm_core_hook_JavaIoHooks_nativeInstall(
     JNIEnv* env, jobject thiz, jboolean translate)
 {
+    JNI_ENTRY_ONCE("nativeInstall");
     (void)thiz;
     return install_java_io_hooks(env, translate == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
 }
@@ -5014,6 +5045,7 @@ JNIEXPORT jstring JNICALL
 Java_com_nextvm_core_hook_JavaIoHooks_nativeGetStats(
     JNIEnv* env, jobject thiz)
 {
+    JNI_ENTRY_ONCE("nativeGetStats");
     (void)thiz;
     char buf[192];
     snprintf(buf, sizeof(buf),
@@ -5033,6 +5065,7 @@ JNIEXPORT void JNICALL
 Java_com_nextvm_core_hook_JavaIoHooks_nativeResetStats(
     JNIEnv* env, jobject thiz)
 {
+    JNI_ENTRY_ONCE("nativeResetStats");
     (void)env;
     (void)thiz;
     g_java_io_open_total.store(0);
@@ -5053,6 +5086,7 @@ JNIEXPORT jstring JNICALL
 Java_com_nextvm_core_hook_JavaIoHooks_nativeGetRecent(
     JNIEnv* env, jobject thiz)
 {
+    JNI_ENTRY_ONCE("nativeGetRecent");
     (void)thiz;
     std::lock_guard<std::mutex> guard(g_java_io_recent_mu);
     int seq = g_java_io_recent_ring.seq();
@@ -5076,6 +5110,7 @@ JNIEXPORT void JNICALL
 Java_com_nextvm_core_hook_JavaIoHooks_nativeClearRecent(
     JNIEnv* env, jobject thiz)
 {
+    JNI_ENTRY_ONCE("nativeClearRecent");
     (void)env;
     (void)thiz;
     std::lock_guard<std::mutex> guard(g_java_io_recent_mu);

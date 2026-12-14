@@ -25,6 +25,7 @@ add_library(nextvm-native SHARED
     # 设计：docs/设计/设计-native目录化与模块化-20261214.md
     state/native_state.cpp
     bridge/bridge_common.cpp
+    bridge/jni_selfcheck.cpp
     bridge/bridge_redirect.cpp
     bridge/bridge_seccomp.cpp
     bridge/bridge_java_io.cpp
