@@ -216,6 +216,7 @@ extern std::string g_lib_allow_pkg;
 extern std::string g_lib_allow_libs;
 extern std::string g_lib_allow_syms;
 extern std::atomic<bool> g_observe_armed;
+extern std::atomic<uint64_t> g_observe_hits;
 extern std::unordered_set<uintptr_t> g_skipped_libs;
 extern std::unordered_map<uintptr_t, std::string> g_skipped_names;
 extern std::unordered_set<uintptr_t> g_patched_bases;

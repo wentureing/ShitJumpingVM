@@ -24,6 +24,9 @@ DIR* hooked_opendir(const char* path) {
         }
     }
     if (real_opendir == nullptr) return nullptr;
+    if (ns_observe_only(__builtin_return_address(0))) {
+        return real_opendir(path);
+    }
     // 目录列举也必须走重定向：否则应用列的是宿主目录，而文件写在沙箱
     std::string redirected = redirect_path(path);
     if (!redirected.empty()) {
@@ -44,6 +47,9 @@ DIR* hooked_opendir(const char* path) {
 
 int hooked_mkdir(const char* path, mode_t mode) {
     if (real_mkdir == nullptr) { errno = ENOSYS; return -1; }
+    if (ns_observe_only(__builtin_return_address(0))) {
+        return real_mkdir(path, mode);
+    }
     std::string redirected = redirect_path(path);
     if (!redirected.empty()) {
         int r = real_mkdir(redirected.c_str(), mode);
@@ -59,6 +65,9 @@ int hooked_mkdir(const char* path, mode_t mode) {
 
 int hooked_mkdirat(int dirfd, const char* path, mode_t mode) {
     if (real_mkdirat == nullptr) { errno = ENOSYS; return -1; }
+    if (ns_observe_only(__builtin_return_address(0))) {
+        return real_mkdirat(dirfd, path, mode);
+    }
     if (path != nullptr && path[0] == '/') {
         std::string redirected = redirect_path(path);
         if (!redirected.empty()) {
@@ -71,6 +80,9 @@ int hooked_mkdirat(int dirfd, const char* path, mode_t mode) {
 
 int hooked_unlink(const char* path) {
     if (real_unlink == nullptr) { errno = ENOSYS; return -1; }
+    if (ns_observe_only(__builtin_return_address(0))) {
+        return real_unlink(path);
+    }
     std::string redirected = redirect_path(path);
     if (!redirected.empty()) {
         int r = real_unlink(redirected.c_str());
@@ -86,6 +98,9 @@ int hooked_unlink(const char* path) {
 
 int hooked_unlinkat(int dirfd, const char* path, int flags) {
     if (real_unlinkat == nullptr) { errno = ENOSYS; return -1; }
+    if (ns_observe_only(__builtin_return_address(0))) {
+        return real_unlinkat(dirfd, path, flags);
+    }
     if (path != nullptr && path[0] == '/') {
         std::string redirected = redirect_path(path);
         if (!redirected.empty()) {

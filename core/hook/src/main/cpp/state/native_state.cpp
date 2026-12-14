@@ -58,6 +58,7 @@ std::string g_lib_allow_pkg;
 std::string g_lib_allow_libs;
 std::string g_lib_allow_syms;
 std::atomic<bool> g_observe_armed{false};
+std::atomic<uint64_t> g_observe_hits{0};
 std::unordered_set<uintptr_t> g_skipped_libs;
 std::unordered_map<uintptr_t, std::string> g_skipped_names;
 std::unordered_set<uintptr_t> g_patched_bases;

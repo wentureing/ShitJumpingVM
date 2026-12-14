@@ -53,17 +53,20 @@ bool ns_observe_only(void* caller_ret) {
     if (caller_ret == nullptr) return false;
     char who[128] = "?";
     diag_caller(caller_ret, who, sizeof(who));
-    std::string libs;
+    bool hit;
     {
+        // 直接在锁内取 c_str，避免每次命中都拷贝/分配 std::string（热路径规则 21）。
         std::lock_guard<std::mutex> lock(g_allow_mutex);
-        libs = g_lib_allow_libs;
+        hit = nextvm::observe::caller_is_observe_lib(who, g_lib_allow_libs.c_str());
     }
-    const bool hit = nextvm::observe::caller_is_observe_lib(who, libs.c_str());
-    // 关键路径一次性日志（不是每次 I/O 都打）：验证 observe-only 在产物里真的走到了。
-    static bool logged = false;
-    if (hit && !logged) {
-        logged = true;
-        LOGI("diag/observe: observe-only hit who=%s libs=%s", who, libs.c_str());
+    if (hit) {
+        g_observe_hits.fetch_add(1, std::memory_order_relaxed);
+        // 关键路径一次性日志（不是每次 I/O 都打）：验证 observe-only 在产物里真的走到了。
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            LOGI("diag/observe: observe-only hit who=%s", who);
+        }
     }
     return hit;
 }

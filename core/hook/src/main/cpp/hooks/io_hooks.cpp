@@ -246,6 +246,9 @@ ssize_t hooked_readlink(const char* path, char* buf, size_t bufsiz) {
 }
 
 FILE* hooked_fopen(const char* path, const char* mode) {
+    if (ns_observe_only(__builtin_return_address(0))) {
+        return real_fopen(path, mode);
+    }
     if (is_path_hidden(path)) {
         errno = ENOENT;
         return nullptr;

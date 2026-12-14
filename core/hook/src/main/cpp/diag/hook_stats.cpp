@@ -13,7 +13,7 @@ void diag_format_hook_stats(char* buf, size_t cap) {
              "late_passes=%d late_libs=%d spoof=%d maps_lines=%d maps_hidden=%d "
              "patch_merged=%d sync_patch=%d sync_slow=%d "
              "sync_locked=%d sync_nf=%d sync_nf_dex=%d "
-             "rules=%zu diag_no_xlat=%llu patch_req=%llu patch_pass=%llu",
+             "rules=%zu diag_no_xlat=%llu patch_req=%llu patch_pass=%llu observe_hits=%llu",
              g_native_stats.libs_scanned.load(),
              g_native_stats.libs_patched.load(),
              g_native_stats.libs_applied.load(),
@@ -37,5 +37,6 @@ void diag_format_hook_stats(char* buf, size_t cap) {
              g_path_redirects.size(),
              static_cast<unsigned long long>(g_diag_no_xlat.load()),
              static_cast<unsigned long long>(g_patch_requests.load()),
-             static_cast<unsigned long long>(g_patch_passes.load()));
+             static_cast<unsigned long long>(g_patch_passes.load()),
+             static_cast<unsigned long long>(g_observe_hits.load()));
 }
