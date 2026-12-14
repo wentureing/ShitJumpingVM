@@ -46,6 +46,7 @@ std::atomic<uint64_t> g_diag_no_xlat{0};
 #include "core/lib_filter.h"
 // 库名匹配纯逻辑（basename / 尾匹配），host 可测
 #include "core/lib_name.h"
+#include "core/observe_filter.h"
 // 诊断白名单（由 core/common/src/main/resources/diag_channels.tsv 生成，勿手改）
 #include "core/diag_channels.inc"
 #include <android/log.h>
@@ -595,6 +596,10 @@ static std::string g_lib_allow_pkg;   // 允许的 guest 包名列表；空 = �
 static std::string g_lib_allow_libs;  // 允许的库名列表；空 = 白名单未启用（零行为变化）
 static std::string g_lib_allow_syms;  // 允许的符号列表；空 = 退化为 open/openat
 
+// 2026-12-14：observe-only 快路径 —— 只有 PKG_ALLOW 命中的 guest 才置位。
+// 未置位时 ns_observe_only 只做一次 atomic load（避免非观测 guest 的热路径 dladdr）。
+static std::atomic<bool> g_observe_armed{false};
+
 // 因"白名单尚未下发"而被跳过的库：下发后由 repatch_loaded_libs() 重评
 static std::unordered_set<uintptr_t> g_skipped_libs;
 static std::unordered_map<uintptr_t, std::string> g_skipped_names;
@@ -792,10 +797,17 @@ static void javacore_dump_io_syms(const char* lib_name) {
 // （is_path_hidden / proc spoof / redirect_path），只做 trace 并原样调用 real_*。
 // 目的：libcTrace / wv_read_trace 能看到 WebView 的 open/stat/readlink，但不改变它的行为。
 static bool ns_observe_only(void* caller_ret) {
+    // 快路径（非观测 guest）：一次 atomic load 就退出（无 dladdr、无锁）
+    if (!g_observe_armed.load(std::memory_order_relaxed)) return false;
     if (caller_ret == nullptr) return false;
     char who[128] = "?";
     diag_caller(caller_ret, who, sizeof(who));
-    return strstr(who, "libwebviewchromium") != nullptr;
+    std::string libs;
+    {
+        std::lock_guard<std::mutex> lock(g_allow_mutex);
+        libs = g_lib_allow_libs;
+    }
+    return nextvm::observe::caller_is_observe_lib(who, libs.c_str());
 }
 
 static int hooked_open(const char* path, int flags, ...) {
@@ -3001,8 +3013,15 @@ Java_com_nextvm_core_hook_NativeHookBridge_nativeSetLibAllow(
         g_lib_allow_libs = libs;
         g_lib_allow_syms = syms;
     }
-    LOGI("libAllow set: pkg='%s' libs='%s' syms='%s'", pkg.c_str(), libs.c_str(),
-         syms.c_str());
+    // observe-only 快路径（2026-12-14）：pkg 命中 PKG_ALLOW（或 pkg 为空）且 libs 非空才 arm。
+    {
+        const bool pkg_hit = pkg.empty() ||
+            (!g_spoofed_package_name.empty() &&
+             nextvm::libfilter::list_matches(pkg.c_str(), g_spoofed_package_name.c_str()));
+        g_observe_armed.store(!libs.empty() && pkg_hit, std::memory_order_relaxed);
+    }
+    LOGI("libAllow set: pkg='%s' libs='%s' syms='%s' observeArmed=%d", pkg.c_str(), libs.c_str(),
+         syms.c_str(), static_cast<int>(g_observe_armed.load(std::memory_order_relaxed)));
     repatch_loaded_libs();
 }
 

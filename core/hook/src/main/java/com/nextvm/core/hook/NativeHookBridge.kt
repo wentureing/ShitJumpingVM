@@ -439,9 +439,16 @@ class NativeHookBridge @Inject constructor() {
 
     private external fun nativeSetDiagRoots(csv: String)
 
+    /** 调试开关可覆盖白名单（debug.nextvm.pkgAllow / libAllow，逗号分隔）；空则回退默认值。 */
+    private fun flagList(name: String, fallback: Collection<String>): List<String> {
+        val csv = com.nextvm.core.common.DebugFlags.str(name)
+        if (csv.isBlank()) return fallback.toList()
+        return csv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
     fun setupLibAllow(
-        pkgAllow: Collection<String> = LibAllowDefaults.PKG_ALLOW,
-        libAllow: Collection<String> = LibAllowDefaults.LIB_ALLOW,
+        pkgAllow: Collection<String> = flagList("pkgAllow", LibAllowDefaults.PKG_ALLOW),
+        libAllow: Collection<String> = flagList("libAllow", LibAllowDefaults.LIB_ALLOW),
         symAllow: Collection<String> = LibAllowDefaults.SYM_ALLOW,
         loadMonitor: Collection<Pair<String, String>> = LibAllowDefaults.LOAD_MONITOR,
     ) {

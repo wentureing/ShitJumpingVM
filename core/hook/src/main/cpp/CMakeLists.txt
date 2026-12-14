@@ -19,6 +19,7 @@ add_library(nextvm-native SHARED
     core/got_patch.cpp
     core/proc_spoof.cpp
     core/lib_name.cpp
+    core/observe_filter.cpp
 )
 
 # Link against Android log + dynamic linker
