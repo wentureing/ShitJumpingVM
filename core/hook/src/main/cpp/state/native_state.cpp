@@ -78,7 +78,7 @@ bool g_v92_probe = false;
 bool g_sc_fault_witness = false;
 std::atomic<long> g_v89g_mprotect_logged{0};
 NvTidSlot g_tid_slots[256];
-static NvTidSlot g_sc_tid_slots[256];
+NvTidSlot g_sc_tid_slots[256];
 char g_sc_guest_pkg[128] = {0};
 ScModule g_sc_modules[2048];
 volatile int g_sc_module_count = 0;
@@ -99,7 +99,6 @@ volatile int g_sc_mode = 0;
 std::atomic<long long> g_v91_fd_slots[8];
 std::atomic<int> g_v91_fd_next{0};
 pthread_mutex_t g_v91_snap_mu = PTHREAD_MUTEX_INITIALIZER;
-static NvTidSlot g_sc_tid_slots[256];
 struct sigaction g_sc_prev_action;
 
 // ---- SEGV 保护（segvw_*） ----

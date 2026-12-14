@@ -1,0 +1,63 @@
+// 模块 path/redirect：路径隐藏 / 重定向 / 诊断路径豁免（T6 从 native-hook.cpp 搬出，函数体逐字照搬）。
+#include "path_api.h"
+#include "../state/native_state.h"
+#include "../core/path/diag_path.h"
+#include "../core/path/path_spoof.h"
+#include "../core/path/path_rules.h"
+#include "../core/diag/diag_channels.inc"
+#include "../log.h"
+
+#include <atomic>
+#include <cstring>
+#include <mutex>
+#include <string>
+
+constexpr int kDiagMarkerCapacity = 64;
+
+
+// 诊断文件名 marker（复用 diag_channels.inc 的三张表，合并成一个指针数组）
+const char* const* diag_markers(int* outCount) {
+    static const char* merged[kDiagMarkerCapacity] = {};
+    static int mergedCount = 0;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        int n = 0;
+        auto push = [&](const char* const* arr, size_t cnt) {
+            for (size_t i = 0; i < cnt && n < kDiagMarkerCapacity; ++i) merged[n++] = arr[i];
+        };
+        push(kDiagMarkersShared, sizeof(kDiagMarkersShared) / sizeof(kDiagMarkersShared[0]));
+        push(kDiagMarkersKotlinOnly, sizeof(kDiagMarkersKotlinOnly) / sizeof(kDiagMarkersKotlinOnly[0]));
+        push(kDiagMarkersCppOnly, sizeof(kDiagMarkersCppOnly) / sizeof(kDiagMarkersCppOnly[0]));
+        mergedCount = n;
+    });
+    if (outCount != nullptr) *outCount = mergedCount;
+    return merged;
+}
+
+nextvm::diag::DiagPathKind classify_diag_path(const char* path) {
+    int n = 0;
+    const char* const* markers = diag_markers(&n);
+    return nextvm::diag::classify(path, g_diag_roots.load(std::memory_order_relaxed), markers, n);
+}
+
+bool is_path_hidden(const char* path) {
+    if (path == nullptr) return false;
+    return nextvm::path::is_path_hidden(g_hidden_paths, std::string(path));
+}
+
+std::string redirect_path(const char* path) {
+    if (path == nullptr || path[0] == '\0') return "";
+    // 诊断路径豁免：命中前缀 => 永不翻译（返回空即"不翻译"，所有调用方自动受益）。
+    // 说明见 docs/输出/变更/20261128-分层开关与日志配置计划.md §4.1
+    if (classify_diag_path(path) == nextvm::diag::DiagPathKind::kNoTranslate) {
+        g_diag_no_xlat.fetch_add(1, std::memory_order_relaxed);
+        return "";
+    }
+    // 规则匹配 + 等价族兜底都在 core/path_spoof.cpp（N1a 搬出）。
+    return nextvm::spoof::redirect_path_with_alias(g_path_redirects, std::string(path));
+}
+
+bool is_proc_self_path(const char* path) {
+    if (path == nullptr) return false;
+    return strncmp(path, "/proc/self/", 11) == 0;
+}

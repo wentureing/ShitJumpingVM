@@ -39,7 +39,6 @@
 #include "state/native_state.h"
 
 // 诊断 marker 合并数组容量（三张表之和的量级；超出会被截断，不影响正确性）
-constexpr int kDiagMarkerCapacity = 64;
 // 命中"诊断前缀豁免"的 open 次数（供 hook stats 观测）
 // 库级 patch 作用域判定（N2-A 搬出）；本文件只保留日志文本与计数
 #include "core/lib/lib_filter.h"
@@ -227,63 +226,17 @@ namespace mapsline = nextvm::mapsline;
 /**
  * Check if a path is hidden.
  */
-bool is_path_hidden(const char* path) {
-    if (path == nullptr) return false;
-    return nextvm::path::is_path_hidden(g_hidden_paths, std::string(path));
-}
 
 /**
  * Check if a path needs redirection and return the redirected path.
  * Returns empty string if no redirection needed.
  */
 // 诊断路径前缀快照：整体换指针，读路径无锁。配置变更极低频，旧快照不释放可接受。
-namespace {
 
-// 诊断文件名 marker（复用 diag_channels.inc 的三张表，合并成一个指针数组）
-const char* const* diag_markers(int* outCount) {
-    static const char* merged[kDiagMarkerCapacity] = {};
-    static int mergedCount = 0;
-    static std::once_flag once;
-    std::call_once(once, [] {
-        int n = 0;
-        auto push = [&](const char* const* arr, size_t cnt) {
-            for (size_t i = 0; i < cnt && n < kDiagMarkerCapacity; ++i) merged[n++] = arr[i];
-        };
-        push(kDiagMarkersShared, sizeof(kDiagMarkersShared) / sizeof(kDiagMarkersShared[0]));
-        push(kDiagMarkersKotlinOnly, sizeof(kDiagMarkersKotlinOnly) / sizeof(kDiagMarkersKotlinOnly[0]));
-        push(kDiagMarkersCppOnly, sizeof(kDiagMarkersCppOnly) / sizeof(kDiagMarkersCppOnly[0]));
-        mergedCount = n;
-    });
-    if (outCount != nullptr) *outCount = mergedCount;
-    return merged;
-}
-
-nextvm::diag::DiagPathKind classify_diag_path(const char* path) {
-    int n = 0;
-    const char* const* markers = diag_markers(&n);
-    return nextvm::diag::classify(path, g_diag_roots.load(std::memory_order_relaxed), markers, n);
-}
-}  // namespace
-
-std::string redirect_path(const char* path) {
-    if (path == nullptr || path[0] == '\0') return "";
-    // 诊断路径豁免：命中前缀 => 永不翻译（返回空即"不翻译"，所有调用方自动受益）。
-    // 说明见 docs/输出/变更/20261128-分层开关与日志配置计划.md §4.1
-    if (classify_diag_path(path) == nextvm::diag::DiagPathKind::kNoTranslate) {
-        g_diag_no_xlat.fetch_add(1, std::memory_order_relaxed);
-        return "";
-    }
-    // 规则匹配 + 等价族兜底都在 core/path_spoof.cpp（N1a 搬出）。
-    return nextvm::spoof::redirect_path_with_alias(g_path_redirects, std::string(path));
-}
 
 /**
  * Check if a path is a /proc/self path that needs spoofing.
  */
-bool is_proc_self_path(const char* path) {
-    if (path == nullptr) return false;
-    return strncmp(path, "/proc/self/", 11) == 0;
-}
 
 // ==================== Hook Implementations ====================
 
@@ -293,51 +246,7 @@ bool is_proc_self_path(const char* path) {
 
 // path_spoof 的门面：只保留仍有调用点的（maps_line_visible / synthetic_* / transform_maps_line
 // 在 R2-2 之后已无调用点，随本批删除）。
-static bool rewrite_virtual_path(const std::string& path, std::string& out,
-                                 bool* host_fallback = nullptr) {
-    return nextvm::spoof::rewrite_virtual_path(g_spoofed_package_name, path, out,
-                                               host_fallback);
-}
 
-static std::string build_spoofed_maps() {
-    // v86: CM guest + flag file -> REAL maps, untransformed (control
-    // experiment, launch112). Covers both guest-side readers (open
-    // path and fopen path); the supervisor memfd path already honors
-    // the same flag via g_sc_maps_real.
-    if (g_v86_maps_real &&
-        g_spoofed_package_name ==
-            "com.greenpoint.android.mc10086.activity") {
-        std::string real;
-        int rfd = real_open != nullptr
-                      ? real_open("/proc/self/maps", O_RDONLY)
-                      : -1;
-        if (rfd >= 0) {
-            char buf[4096];
-            ssize_t n;
-            while ((n = read(rfd, buf, sizeof(buf))) > 0) {
-                real.append(buf, static_cast<size_t>(n));
-            }
-            close(rfd);
-        }
-        return real;
-    }
-    // 读文件留在这里；逐行变换与计数在 core/proc_spoof（R2-2 搬出）。
-    std::string real;
-    int fd = real_open != nullptr ? real_open("/proc/self/maps", O_RDONLY) : -1;
-    if (fd < 0) return real;
-    char buf[4096];
-    ssize_t n;
-    while ((n = read(fd, buf, sizeof(buf))) > 0) {
-        real.append(buf, static_cast<size_t>(n));
-    }
-    close(fd);
-    if (real.empty()) return real;
-
-    const auto t = nextvm::procspoof::transform_maps_text(real, g_spoofed_package_name);
-    g_native_stats.maps_lines.fetch_add(t.lines, std::memory_order_relaxed);
-    g_native_stats.maps_hidden.fetch_add(t.hidden, std::memory_order_relaxed);
-    return t.text;
-}
 
 /**
  * Build the spoofed /proc/self/status: the real content with only the
@@ -347,39 +256,13 @@ static std::string build_spoofed_maps() {
  * the content stays consistent with getuid() and with the actual
  * (untraced) state — the Java layer's fabricated Uid is NOT reused.
  */
-static std::string read_whole_file(const char* path) {
-    std::string content;
-    int fd = real_open != nullptr ? real_open(path, O_RDONLY) : -1;
-    if (fd < 0) return content;
-    char buf[4096];
-    ssize_t n;
-    while ((n = read(fd, buf, sizeof(buf))) > 0) {
-        content.append(buf, static_cast<size_t>(n));
-    }
-    close(fd);
-    return content;
-}
 
-static std::string build_spoofed_status(const char* src_path = nullptr) {
-    const std::string content = read_whole_file(
-        src_path != nullptr ? src_path : "/proc/self/status");
-    // 文本变换在 core/proc_spoof（R2-2 搬出）
-    return nextvm::procspoof::patch_status_text(content,
-                                                g_spoofed_package_name.substr(0, 15));
-}
 
 /**
  * Build the spoofed /proc/<pid>/stat (also serves task/<main-tid>/stat):
  * the real content with the parenthesised comm field replaced by the
  * guest's comm. Every other field (pid, timings, sizes) stays real.
  */
-static std::string build_spoofed_stat(const char* src_path = nullptr) {
-    const std::string content = read_whole_file(
-        src_path != nullptr ? src_path : "/proc/self/stat");
-    // 文本变换在 core/proc_spoof（R2-2 搬出）
-    return nextvm::procspoof::patch_stat_text(content,
-                                              g_spoofed_package_name.substr(0, 15));
-}
 
 /**
  * Classify a path as a spoofable /proc file (cmdline/maps/comm) for this
@@ -387,92 +270,13 @@ static std::string build_spoofed_stat(const char* src_path = nullptr) {
  * Returns PROC_SPOOF_NONE when no spoofing applies (including when the
  * Java side never armed spoofing via nativeSpoofProcSelf).
  */
-ProcSpoofKind match_proc_spoof(const char* path) {
-    nextvm::procspoof::MatchParams p;
-    p.path = path;
-    p.armed_pkg = g_spoofed_package_name.c_str();
-    p.armed_pid = static_cast<long>(g_spoofed_pid);
-    p.self_pid = static_cast<long>(getpid());
-    p.suspended = g_proc_spoof_suspended.load(std::memory_order_relaxed);
-    return nextvm::procspoof::match(p);
-}
 
-static bool write_all_fd(int fd, const char* data, size_t len) {
-    size_t off = 0;
-    while (off < len) {
-        ssize_t n = write(fd, data + off, len - off);
-        if (n <= 0) return false;
-        off += static_cast<size_t>(n);
-    }
-    return true;
-}
 
 /**
  * Create an anonymous in-memory fd pre-filled with the spoofed content
  * for the given /proc file, positioned at offset 0. Falls back to a
  * tmpfile when memfd is unavailable. Returns -1 on failure.
  */
-int make_proc_spoof_fd(ProcSpoofKind kind, const char* src_path) {
-    int fd = -1;
-#ifdef SYS_memfd_create
-    fd = static_cast<int>(syscall(SYS_memfd_create, "proc", MFD_CLOEXEC));
-#endif
-    FILE* tmp = nullptr;
-    if (fd < 0) {
-        tmp = tmpfile();
-        if (tmp == nullptr) return -1;
-        fd = fileno(tmp);
-    }
-
-    bool ok = true;
-    if (kind == PROC_SPOOF_CMDLINE) {
-        ok = write_all_fd(fd, g_spoofed_package_name.c_str(),
-                          g_spoofed_package_name.length() + 1);
-    } else if (kind == PROC_SPOOF_COMM) {
-        std::string comm = g_spoofed_package_name.substr(0, 15) + "\n";
-        ok = write_all_fd(fd, comm.c_str(), comm.length());
-    } else if (kind == PROC_SPOOF_MAPS) {
-        std::string content = build_spoofed_maps();
-        ok = !content.empty() && write_all_fd(fd, content.data(), content.size());
-    } else if (kind == PROC_SPOOF_STATUS) {
-        std::string content = build_spoofed_status(src_path);
-        ok = !content.empty() && write_all_fd(fd, content.data(), content.size());
-    } else if (kind == PROC_SPOOF_STAT) {
-        std::string content = build_spoofed_stat(src_path);
-        ok = !content.empty() && write_all_fd(fd, content.data(), content.size());
-    }
-
-    if (!ok) {
-        if (tmp != nullptr) fclose(tmp); else close(fd);
-        return -1;
-    }
-
-    lseek(fd, 0, SEEK_SET);
-    if (tmp != nullptr) {
-        // dup so the caller owns an fd independent of the tmpfile's FILE;
-        // the shared offset was just rewound to 0.
-        int out = dup(fd);
-        fclose(tmp);
-        fd = out;
-    }
-
-    if (fd >= 0) {
-        g_native_stats.spoof_calls.fetch_add(1, std::memory_order_relaxed);
-        static int logged_cmdline = 0, logged_maps = 0, logged_comm = 0, logged_status = 0, logged_stat = 0;
-        int* counter = &logged_cmdline;
-        const char* name = "cmdline";
-        if (kind == PROC_SPOOF_MAPS) { counter = &logged_maps; name = "maps"; }
-        else if (kind == PROC_SPOOF_COMM) { counter = &logged_comm; name = "comm"; }
-        else if (kind == PROC_SPOOF_STATUS) { counter = &logged_status; name = "status"; }
-        else if (kind == PROC_SPOOF_STAT) { counter = &logged_stat; name = "stat"; }
-        if (*counter < 3) {
-            (*counter)++;
-            LOGI("open: served spoofed /proc/self/%s (pkg=%s)", name,
-                 g_spoofed_package_name.c_str());
-        }
-    }
-    return fd;
-}
 
 /**
  * Hooked open() — redirects file paths to sandbox, hides paths.
@@ -511,9 +315,6 @@ int make_proc_spoof_fd(ProcSpoofKind kind, const char* src_path) {
 // dlinfo 不在 NDK 公开头文件里（bionic 未导出声明），所以用 dlsym 运行时解析；
 // 取不到就记 UNAVAILABLE，回退时再考虑 dl_iterate_phdr 尾匹配。
 // 只观测、不改逻辑；只记录 app 库（/data/app、/virtual、libprobe），避免刷屏。
-#ifndef RTLD_DI_LINKMAP
-#define RTLD_DI_LINKMAP 2
-#endif
 
 
 

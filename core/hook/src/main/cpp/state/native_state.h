@@ -236,7 +236,7 @@ extern bool g_v92_probe;
 extern bool g_sc_fault_witness;
 extern std::atomic<long> g_v89g_mprotect_logged;
 extern NvTidSlot g_tid_slots[256];
-extern static NvTidSlot g_sc_tid_slots[256];
+extern NvTidSlot g_sc_tid_slots[256];
 extern char g_sc_guest_pkg[128];
 extern ScModule g_sc_modules[2048];
 extern volatile int g_sc_module_count;
@@ -257,8 +257,7 @@ extern volatile int g_sc_mode;
 extern std::atomic<long long> g_v91_fd_slots[8];
 extern std::atomic<int> g_v91_fd_next;
 extern pthread_mutex_t g_v91_snap_mu;
-extern static NvTidSlot g_sc_tid_slots[256];
-extern sigaction g_sc_prev_action;
+extern struct sigaction g_sc_prev_action;
 
 // ---- SEGV 保护（segvw_*） ----
 extern SegvwSlot g_segvw[3];

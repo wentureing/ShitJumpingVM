@@ -12,6 +12,10 @@
 #include <dlfcn.h>
 #include <link.h>
 
+#ifndef RTLD_DI_LINKMAP
+#define RTLD_DI_LINKMAP 2
+#endif
+
 typedef int (*DiDlinfoFn)(void* handle, int request, void* info);
 
 DiDlinfoFn resolve_dlinfo() {
