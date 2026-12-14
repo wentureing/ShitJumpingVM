@@ -47,6 +47,9 @@ std::atomic<uint64_t> g_diag_no_xlat{0};
 // 库名匹配纯逻辑（basename / 尾匹配），host 可测
 #include "core/lib_name.h"
 #include "core/observe_filter.h"
+#include "core/maps_line.h"
+
+namespace mapsline = nextvm::mapsline;
 // 诊断白名单（由 core/common/src/main/resources/diag_channels.tsv 生成，勿手改）
 #include "core/diag_channels.inc"
 #include <android/log.h>
@@ -5240,60 +5243,16 @@ static void sc_v91_snapshot(const char* lib) {
             if (c == '\n') {
                 line[llen] = 0;
                 llen = 0;
-                // Parse start, end, perms.
-                unsigned long start = 0, end = 0;
-                int k = 0;
-                while (line[k] && line[k] != '-') {
-                    char ch = line[k++];
-                    unsigned d = (ch >= '0' && ch <= '9')
-                        ? static_cast<unsigned>(ch - '0')
-                        : (ch >= 'a' && ch <= 'f')
-                        ? static_cast<unsigned>(ch - 'a' + 10)
-                        : (ch >= 'A' && ch <= 'F')
-                        ? static_cast<unsigned>(ch - 'A' + 10)
-                        : 99u;
-                    if (d > 15) break;
-                    start = (start << 4) | d;
-                }
-                if (line[k] == '-') {
-                    k++;
-                    while (line[k] && line[k] != ' ') {
-                        char ch = line[k++];
-                        unsigned d = (ch >= '0' && ch <= '9')
-                            ? static_cast<unsigned>(ch - '0')
-                            : (ch >= 'a' && ch <= 'f')
-                            ? static_cast<unsigned>(ch - 'a' + 10)
-                            : (ch >= 'A' && ch <= 'F')
-                            ? static_cast<unsigned>(ch - 'A' + 10)
-                            : 99u;
-                        if (d > 15) break;
-                        end = (end << 4) | d;
-                    }
-                }
-                if (line[k] == ' ') k++;
-                char perms[5];
-                int pi = 0;
-                while (pi < 4 && line[k] && line[k] != ' ') {
-                    perms[pi++] = line[k++];
-                }
-                perms[pi] = 0;
-                if (pi == 4 && perms[2] == 'x' && end > start) {
-                    // Skip offset, dev, inode; the rest is pathname.
-                    int fields = 0;
-                    while (line[k] && fields < 3) {
-                        while (line[k] == ' ') k++;
-                        while (line[k] && line[k] != ' ') k++;
-                        fields++;
-                    }
-                    while (line[k] == ' ') k++;
-                    const char* pn = line + k;
-                    bool is_anon = (pn[0] == 0 || pn[0] == '[');
-                    bool is_dexvmp = sc_v91_contains(pn, "dexvmp");
-                    if (is_anon || is_dexvmp) {
+                mapsline::Parsed mp;
+                if (mapsline::parse(line, &mp) && mapsline::is_exec(mp)) {
+                    const char* pn = mp.pathname;
+                    bool anon = mapsline::is_anon(mp);
+                    bool dexvmp = sc_v91_contains(pn, "dexvmp");
+                    if (anon || dexvmp) {
                         if (regions < 64) {
                             sc_slogf("%s 0x%lx-0x%lx %s %lu %s\n", tag,
-                                     start, end, perms, end - start,
-                                     is_dexvmp ? "dexvmp" : "anon");
+                                     mp.start, mp.end, mp.perms, mp.end - mp.start,
+                                     dexvmp ? "dexvmp" : "anon");
                         } else {
                             capped = true;
                         }
