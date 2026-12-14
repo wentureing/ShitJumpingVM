@@ -4,6 +4,7 @@
 #include "../hooks/hooks_api.h"
 #include "../diag/diag_api.h"
 #include "../core/lib/lib_filter.h"
+#include "../core/lib/lib_name.h"
 #include "../seccomp/seccomp_api.h"
 #include "../log.h"
 

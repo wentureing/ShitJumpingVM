@@ -571,7 +571,6 @@ extern "C" long nv_seccomp_svc(long nr, long a0, long a1, long a2,
 // Seccomp raw-syscall diagnostic: forward declaration (impl below).
 // Refreshed after every late-patch pass so libraries loaded by the
 // guest (e.g. a packer's .so) become attributable in the trap log.
-void sc_refresh_modules();
 
 /**
  * 白名单下发后，重评"因白名单尚未下发而跳过"的库（只对命中的库补 patch）。

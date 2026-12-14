@@ -4,6 +4,7 @@
 #include "../log.h"
 
 #include <sys/syscall.h>
+#include <unistd.h>
 #include <time.h>
 #include <cstdio>
 #include <cstring>

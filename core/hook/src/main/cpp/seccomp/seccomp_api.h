@@ -4,5 +4,11 @@
 #define NEXTVM_SECCOMP_API_H
 
 // ---- 目前在 native-hook.cpp 的 seccomp 入口（T8 才搬实现）----
+#ifdef __cplusplus
+extern "C" {
+#endif
 void sc_refresh_modules();
+#ifdef __cplusplus
+}
+#endif
 #endif  // NEXTVM_SECCOMP_API_H

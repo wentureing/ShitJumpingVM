@@ -219,7 +219,7 @@ void got_on_hit(const nextvm::gotpatch::RelocHit& hit, void* vctx) {
 
 bool patch_library_got(uintptr_t base_addr, const char* lib_name,
                                 const ElfW(Dyn)* dynamic,
-                                const char* only_symbol = nullptr) {
+                                const char* only_symbol) {
     if (dynamic == nullptr) return false;
     int applied_here = 0;  // 本库成功替换的 GOT 槽数（N2-C 观测用）
     // 诊断：本库实际打上的符号名（最多 12 个，超出截断）。用于回答

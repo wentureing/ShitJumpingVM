@@ -7,6 +7,8 @@
 #include <dlfcn.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/system_properties.h>
 #include <cstdio>
 #include <cstring>
 #include <string>
