@@ -3268,6 +3268,8 @@ void* sc_supervisor_thread(void*) {
 }
 #endif  // __aarch64__
 
+}  // namespace（提前关闭：sc_arm 放全局作用域，供 nativeArmSeccompDiag 调用）
+
 int sc_arm(const char* log_path) {
 #if !defined(__aarch64__)
     (void)log_path;
@@ -3575,5 +3577,3 @@ int sc_arm(const char* log_path) {
     return 0;
 #endif
 }
-
-}  // namespace
