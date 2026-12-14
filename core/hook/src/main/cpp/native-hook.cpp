@@ -788,7 +788,33 @@ static void javacore_dump_io_syms(const char* lib_name) {
     LOGI("%s", line.c_str());
 }
 
+// 2026-12-14：只观测不修改 —— 白名单观测库（libwebviewchromium）的调用跳过所有 translate
+// （is_path_hidden / proc spoof / redirect_path），只做 trace 并原样调用 real_*。
+// 目的：libcTrace / wv_read_trace 能看到 WebView 的 open/stat/readlink，但不改变它的行为。
+static bool ns_observe_only(void* caller_ret) {
+    if (caller_ret == nullptr) return false;
+    char who[128] = "?";
+    diag_caller(caller_ret, who, sizeof(who));
+    return strstr(who, "libwebviewchromium") != nullptr;
+}
+
 static int hooked_open(const char* path, int flags, ...) {
+    if (ns_observe_only(__builtin_return_address(0))) {
+        int r;
+        if (flags & O_CREAT) {
+            va_list args;
+            va_start(args, flags);
+            mode_t mode = static_cast<mode_t>(va_arg(args, int));
+            va_end(args);
+            r = real_open(path, flags, mode);
+        } else {
+            r = real_open(path, flags);
+        }
+        wv_read_trace("open", path, r, r < 0 ? errno : 0, __builtin_return_address(0));
+        ns_trace_libc_call("open", -1, path, flags, r, r < 0 ? errno : 0,
+                            __builtin_return_address(0), path);
+        return r;
+    }
     // Check hidden paths
     if (is_path_hidden(path)) {
         errno = ENOENT;
@@ -836,6 +862,22 @@ static int hooked_open(const char* path, int flags, ...) {
  * Hooked openat() — redirects file paths to sandbox, hides paths.
  */
 static int hooked_openat(int dirfd, const char* path, int flags, ...) {
+    if (ns_observe_only(__builtin_return_address(0))) {
+        int r;
+        if (flags & O_CREAT) {
+            va_list args;
+            va_start(args, flags);
+            mode_t mode = static_cast<mode_t>(va_arg(args, int));
+            va_end(args);
+            r = real_openat(dirfd, path, flags, mode);
+        } else {
+            r = real_openat(dirfd, path, flags);
+        }
+        wv_read_trace("openat", path, r, r < 0 ? errno : 0, __builtin_return_address(0));
+        ns_trace_libc_call("openat", dirfd, path, flags, r, r < 0 ? errno : 0,
+                            __builtin_return_address(0), path);
+        return r;
+    }
     if (is_path_hidden(path)) {
         errno = ENOENT;
         return -1;
@@ -880,6 +922,12 @@ static int hooked_openat(int dirfd, const char* path, int flags, ...) {
  * Hooked access() — checks sandbox path instead, hides paths.
  */
 static int hooked_access(const char* path, int mode) {
+    if (ns_observe_only(__builtin_return_address(0))) {
+        const int r = real_access(path, mode);
+        ns_trace_libc_call("access", -1, path, mode, r, r < 0 ? errno : 0,
+                            __builtin_return_address(0), path);
+        return r;
+    }
     if (is_path_hidden(path)) {
         errno = ENOENT;
         return -1;
@@ -898,6 +946,12 @@ static int hooked_access(const char* path, int mode) {
  * Hooked stat() — stats sandbox path instead, hides paths.
  */
 static int hooked_stat(const char* path, struct stat* buf) {
+    if (ns_observe_only(__builtin_return_address(0))) {
+        const int r = real_stat(path, buf);
+        ns_trace_libc_call("stat", -1, path, 0, r, r < 0 ? errno : 0,
+                            __builtin_return_address(0), path);
+        return r;
+    }
     if (is_path_hidden(path)) {
         errno = ENOENT;
         return -1;
@@ -916,6 +970,12 @@ static int hooked_stat(const char* path, struct stat* buf) {
  * Hooked lstat() — lstats sandbox path instead, hides paths.
  */
 static int hooked_lstat(const char* path, struct stat* buf) {
+    if (ns_observe_only(__builtin_return_address(0))) {
+        const int r = real_lstat(path, buf);
+        ns_trace_libc_call("lstat", -1, path, 0, r, r < 0 ? errno : 0,
+                            __builtin_return_address(0), path);
+        return r;
+    }
     if (is_path_hidden(path)) {
         errno = ENOENT;
         return -1;
@@ -934,6 +994,12 @@ static int hooked_lstat(const char* path, struct stat* buf) {
  * Hooked readlink() — returns sandbox path instead.
  */
 static ssize_t hooked_readlink(const char* path, char* buf, size_t bufsiz) {
+    if (ns_observe_only(__builtin_return_address(0))) {
+        const ssize_t r = real_readlink(path, buf, bufsiz);
+        ns_trace_libc_call("readlink", -1, path, 0, static_cast<int>(r), r < 0 ? errno : 0,
+                            __builtin_return_address(0), path);
+        return r;
+    }
     if (is_path_hidden(path)) {
         errno = ENOENT;
         return -1;
@@ -1663,6 +1729,9 @@ static int hooked_unlinkat(int dirfd, const char* path, int flags) {
 /* rename: 源/目标各自翻译（保存网页的「临时 -> 正式」这一步）。 */
 static int hooked_rename(const char* oldpath, const char* newpath) {
     if (real_rename == nullptr) { errno = ENOSYS; return -1; }
+    if (ns_observe_only(__builtin_return_address(0))) {
+        return real_rename(oldpath, newpath);
+    }
     std::string srcR = redirect_path(oldpath);
     std::string dstR = redirect_path(newpath);
     const char* src = srcR.empty() ? oldpath : srcR.c_str();

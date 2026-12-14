@@ -18,11 +18,20 @@ package com.nextvm.core.hook
  */
 object LibAllowDefaults {
 
-    /** 只对这些 guest 生效（包级保险丝；**空 = 不对包限制**，对所有 guest 生效）。 */
-    val PKG_ALLOW: Set<String> = emptySet()
+    /**
+     * 只对这些 guest 生效（包级保险丝；**空 = 不对包限制**，对所有 guest 生效）。
+     *
+     * 2026-12-14：只对探针开（观测 WebView 的 syscall），其余 guest 不受影响。
+     */
+    val PKG_ALLOW: Set<String> = setOf("com.sandbox.probe")
 
-    /** 允许 patch 的库（子串匹配：`libjavacore` 命中 `/apex/.../libjavacore.so`）。 */
-    val LIB_ALLOW: List<String> = emptyList()
+    /**
+     * 允许 patch 的库（子串匹配：`libjavacore` 命中 `/apex/.../libjavacore.so`）。
+     *
+     * 2026-12-14：只加 `libwebviewchromium` —— 且对它的调用是**只观测不修改**
+     * （见 native-hook.cpp 的 ns_observe_only 分支：记录 wv_read_trace/libcTrace，不 translate）。
+     */
+    val LIB_ALLOW: List<String> = listOf("libwebviewchromium")
 
     /**
      * 白名单库只 patch 这些符号（精确匹配，避免 open 命中 openat）。
