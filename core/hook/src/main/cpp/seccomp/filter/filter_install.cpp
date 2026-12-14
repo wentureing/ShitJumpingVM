@@ -88,8 +88,8 @@ long sc_install_prog(const struct sock_filter* f, size_t n,
     return -1;
 }
 
-long sc_install_filter_ex(bool notif, bool with_signals = true,
-                          bool tsync = true) {
+long sc_install_filter_ex(bool notif, bool with_signals,
+                          bool tsync) {
 #if !defined(__aarch64__)
     (void)notif;
     (void)with_signals;
@@ -159,8 +159,8 @@ long sc_install_filter_ex(bool notif, bool with_signals = true,
 #endif
 }
 
-long sc_install_filter_ex_v89(bool notif, bool with_signals = true,
-                              bool tsync = true) {
+long sc_install_filter_ex_v89(bool notif, bool with_signals,
+                              bool tsync) {
 #if !defined(__aarch64__)
     (void)notif;
     (void)with_signals;
@@ -247,8 +247,8 @@ long sc_install_filter_ex_v89(bool notif, bool with_signals = true,
 #endif
 }
 
-long sc_install_filter_ex_v91(bool notif, bool with_signals = true,
-                              bool tsync = true) {
+long sc_install_filter_ex_v91(bool notif, bool with_signals,
+                              bool tsync) {
 #if !defined(__aarch64__)
     (void)notif;
     (void)with_signals;
@@ -326,8 +326,8 @@ long sc_install_filter_ex_v91(bool notif, bool with_signals = true,
 #endif
 }
 
-long sc_install_filter_ex_v92(bool notif, bool with_signals = true,
-                              bool tsync = true) {
+long sc_install_filter_ex_v92(bool notif, bool with_signals,
+                              bool tsync) {
 #if !defined(__aarch64__)
     (void)notif; (void)with_signals; (void)tsync;
     return -1;

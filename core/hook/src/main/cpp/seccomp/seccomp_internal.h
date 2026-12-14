@@ -10,9 +10,19 @@
 #include <linux/filter.h>
 #include <linux/audit.h>
 #include <sys/types.h>
+#include <sys/ioctl.h>
+
+// seccomp 通知 ioctl 号（原 native-hook.cpp 在 #if __aarch64__ 内定义）
+#define SC_NOTIF_RECV _IOWR('!', 0, struct seccomp_notif)
+#define SC_NOTIF_SEND _IOWR('!', 1, struct seccomp_notif_resp)
+#define SC_NOTIF_ID_VALID _IOW('!', 2, uint64_t)
+#define SC_NOTIF_ADDFD _IOW('!', 3, struct seccomp_notif_addfd)
+
 #include <sys/socket.h>
 #include <link.h>
 #include "../state/native_state.h"
+
+namespace mapsline = nextvm::mapsline;
 
 struct SegvwKAct;  // 定义在 segvw/segvw.cpp（签名只用指针）
 
@@ -29,10 +39,10 @@ bool sc_is_own_apk_path(const char* p);
 bool sc_is_v83_open_path(const char* p);
 bool sc_is_v84_lib_path(const char* p);
 long sc_install_prog(const struct sock_filter* f, size_t n, bool notif, bool tsync, const char* ver);
-long sc_install_filter_ex(bool notif, bool with_signals, bool tsync);
-long sc_install_filter_ex_v89(bool notif, bool with_signals, bool tsync);
-long sc_install_filter_ex_v91(bool notif, bool with_signals, bool tsync);
-long sc_install_filter_ex_v92(bool notif, bool with_signals, bool tsync);
+long sc_install_filter_ex(bool notif, bool with_signals = true, bool tsync = true);
+long sc_install_filter_ex_v89(bool notif, bool with_signals = true, bool tsync = true);
+long sc_install_filter_ex_v91(bool notif, bool with_signals = true, bool tsync = true);
+long sc_install_filter_ex_v92(bool notif, bool with_signals = true, bool tsync = true);
 bool sc_path_is_maps(const char* p);
 long sc_serve_maps(long oflags);
 bool sc_redirect_shell_lib(const char* path, char* out, int cap);
