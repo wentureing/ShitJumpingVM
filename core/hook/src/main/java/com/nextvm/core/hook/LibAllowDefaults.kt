@@ -28,19 +28,22 @@ object LibAllowDefaults {
     /**
      * 允许 patch 的库（子串匹配：`libjavacore` 命中 `/apex/.../libjavacore.so`）。
      *
-     * 2026-12-14：只加 `libwebviewchromium` —— 且对它的调用是**只观测不修改**
-     * （见 native-hook.cpp 的 ns_observe_only 分支：记录 wv_read_trace/libcTrace，不 translate）。
+     * 2026-12-14：观测 WebView 的 syscall（只观测不修改 —— 见 native-hook.cpp 的 ns_observe_only 分支）。
+     * **Android 15 的 WebView 主库是 `libmonochrome_64.so`**（实测 libcTrace：Google WebView 是
+     * monochrome 单库）；`libwebviewchromium` 保留兼容旧版。
      */
-    val LIB_ALLOW: List<String> = listOf("libwebviewchromium")
+    val LIB_ALLOW: List<String> = listOf("libmonochrome", "libwebviewchromium")
 
     /**
      * 白名单库只 patch 这些符号（精确匹配，避免 open 命中 openat）。
      *
      * 仅在 `LIB_ALLOW` 非空时生效。曾用于 G3 实验（8 个：`open/openat/stat/access/readlink/mkdir/unlink/rename`）；
      * 恢复实验时按"只读优先"重新评估，见分支 `feature/g3-libjavacore`。
+     *
+     * 2026-12-14：加 `lstat` —— realpath(MakeAbsoluteFilePath) 走 lstat，之前不在名单里导致观测不到。
      */
     val SYM_ALLOW: List<String> = listOf(
-        "open", "openat", "stat", "access", "readlink",
+        "open", "openat", "stat", "lstat", "access", "readlink",
         "mkdir", "unlink", "rename",
     )
 

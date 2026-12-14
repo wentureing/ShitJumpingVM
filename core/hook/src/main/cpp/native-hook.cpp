@@ -636,7 +636,7 @@ static bool ns_allow_symbol(const char* sym_name) {
 static void diag_caller(void* ret_addr, char* buf, size_t len);
 static void wv_read_trace(const char* fn, const char* path, int fd, int err, void* caller_ret) {
     if (path == nullptr) return;
-    if (strstr(path, "wvprobe") == nullptr) return;
+    if (!nextvm::observe::path_is_observe(path, "wvprobe")) return;
     char who[128] = "?";
     diag_caller(caller_ret, who, sizeof(who));
     char line[640];
