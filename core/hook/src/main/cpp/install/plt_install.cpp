@@ -17,6 +17,14 @@
 #include <link.h>
 #include <errno.h>
 
+#ifndef ELF_R_SYM
+#ifdef __LP64__
+#define ELF_R_SYM(info) ELF64_R_SYM(info)
+#else
+#define ELF_R_SYM(info) ELF32_R_SYM(info)
+#endif
+#endif
+
 struct HookEntry {
     const char* symbol;
     void* hook_func;

@@ -8,6 +8,10 @@
 #include <string>
 #include <sys/syscall.h>
 #include <unistd.h>
+
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 0x0001U
+#endif
 #include <fcntl.h>
 
 bool write_all_fd(int fd, const char* data, size_t len) {
