@@ -50,6 +50,8 @@ constexpr int kDiagMarkerCapacity = 64;
 #include "diag/diag_api.h"
 #include "hooks/hooks_api.h"
 #include "install/install_api.h"
+#include "path/path_api.h"
+#include "procspoof/procspoof_api.h"
 
 namespace mapsline = nextvm::mapsline;
 // 诊断白名单（由 core/common/src/main/resources/diag_channels.tsv 生成，勿手改）
@@ -225,7 +227,7 @@ namespace mapsline = nextvm::mapsline;
 /**
  * Check if a path is hidden.
  */
-static bool is_path_hidden(const char* path) {
+bool is_path_hidden(const char* path) {
     if (path == nullptr) return false;
     return nextvm::path::is_path_hidden(g_hidden_paths, std::string(path));
 }
@@ -263,7 +265,7 @@ nextvm::diag::DiagPathKind classify_diag_path(const char* path) {
 }
 }  // namespace
 
-static std::string redirect_path(const char* path) {
+std::string redirect_path(const char* path) {
     if (path == nullptr || path[0] == '\0') return "";
     // 诊断路径豁免：命中前缀 => 永不翻译（返回空即"不翻译"，所有调用方自动受益）。
     // 说明见 docs/输出/变更/20261128-分层开关与日志配置计划.md §4.1
@@ -278,7 +280,7 @@ static std::string redirect_path(const char* path) {
 /**
  * Check if a path is a /proc/self path that needs spoofing.
  */
-static bool is_proc_self_path(const char* path) {
+bool is_proc_self_path(const char* path) {
     if (path == nullptr) return false;
     return strncmp(path, "/proc/self/", 11) == 0;
 }
@@ -288,13 +290,6 @@ static bool is_proc_self_path(const char* path) {
 // ==================== /proc/self Spoof Content ====================
 // 路径判定与文本变换在 core/proc_spoof（R2-2 搬出）；本文件只留 IO 与 fd 构造。
 // 用别名保持既有调用点的写法不变（枚举的唯一实现在 core）。
-using ProcSpoofKind = nextvm::procspoof::Kind;
-constexpr ProcSpoofKind PROC_SPOOF_NONE = ProcSpoofKind::kNone;
-constexpr ProcSpoofKind PROC_SPOOF_CMDLINE = ProcSpoofKind::kCmdline;
-constexpr ProcSpoofKind PROC_SPOOF_MAPS = ProcSpoofKind::kMaps;
-constexpr ProcSpoofKind PROC_SPOOF_COMM = ProcSpoofKind::kComm;
-constexpr ProcSpoofKind PROC_SPOOF_STATUS = ProcSpoofKind::kStatus;
-constexpr ProcSpoofKind PROC_SPOOF_STAT = ProcSpoofKind::kStat;
 
 // path_spoof 的门面：只保留仍有调用点的（maps_line_visible / synthetic_* / transform_maps_line
 // 在 R2-2 之后已无调用点，随本批删除）。
@@ -392,7 +387,7 @@ static std::string build_spoofed_stat(const char* src_path = nullptr) {
  * Returns PROC_SPOOF_NONE when no spoofing applies (including when the
  * Java side never armed spoofing via nativeSpoofProcSelf).
  */
-static ProcSpoofKind match_proc_spoof(const char* path) {
+ProcSpoofKind match_proc_spoof(const char* path) {
     nextvm::procspoof::MatchParams p;
     p.path = path;
     p.armed_pkg = g_spoofed_package_name.c_str();
@@ -417,7 +412,7 @@ static bool write_all_fd(int fd, const char* data, size_t len) {
  * for the given /proc file, positioned at offset 0. Falls back to a
  * tmpfile when memfd is unavailable. Returns -1 on failure.
  */
-static int make_proc_spoof_fd(ProcSpoofKind kind, const char* src_path = nullptr) {
+int make_proc_spoof_fd(ProcSpoofKind kind, const char* src_path) {
     int fd = -1;
 #ifdef SYS_memfd_create
     fd = static_cast<int>(syscall(SYS_memfd_create, "proc", MFD_CLOEXEC));
@@ -520,39 +515,8 @@ static int make_proc_spoof_fd(ProcSpoofKind kind, const char* src_path = nullptr
 #define RTLD_DI_LINKMAP 2
 #endif
 
-typedef int (*DiDlinfoFn)(void* handle, int request, void* info);
 
-static DiDlinfoFn resolve_dlinfo() {
-    static DiDlinfoFn fn = reinterpret_cast<DiDlinfoFn>(dlsym(RTLD_DEFAULT, "dlinfo"));
-    return fn;
-}
 
-static void diag_probe_dlinfo(void* handle, const char* filename) {
-    if (handle == nullptr || filename == nullptr) return;
-    const bool interesting = strstr(filename, "/data/app/") != nullptr ||
-                             strstr(filename, "/virtual/") != nullptr ||
-                             strstr(filename, "libprobe") != nullptr;
-    if (!interesting) return;
-    if (g_dlinfo_probe.fetch_add(1, std::memory_order_relaxed) >= 24) return;
-
-    char line[512];
-    DiDlinfoFn fn = resolve_dlinfo();
-    if (fn == nullptr) {
-        snprintf(line, sizeof(line), "dlinfo-probe UNAVAILABLE file=%s\n", filename);
-        ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
-        return;
-    }
-    struct link_map* lm = nullptr;
-    if (fn(handle, RTLD_DI_LINKMAP, static_cast<void*>(&lm)) == 0 && lm != nullptr) {
-        snprintf(line, sizeof(line), "dlinfo-probe ok file=%s base=0x%llx name=%s\n",
-                 filename,
-                 static_cast<unsigned long long>(static_cast<uintptr_t>(lm->l_addr)),
-                 lm->l_name != nullptr ? lm->l_name : "(null)");
-    } else {
-        snprintf(line, sizeof(line), "dlinfo-probe FAILED file=%s errno=%d\n", filename, errno);
-    }
-    ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
-}
 
 // libjavacore 的 PLT I/O 符号：我们 hook 到的 vs 没 hook 到的（一次写盘）
 
@@ -560,339 +524,30 @@ static void diag_probe_dlinfo(void* handle, const char* filename) {
 // （is_path_hidden / proc spoof / redirect_path），只做 trace 并原样调用 real_*。
 // 目的：libcTrace / wv_read_trace 能看到 WebView 的 open/stat/readlink，但不改变它的行为。
 
-int hooked_open(const char* path, int flags, ...) {
-    if (ns_observe_only(__builtin_return_address(0))) {
-        int r;
-        if (flags & O_CREAT) {
-            va_list args;
-            va_start(args, flags);
-            mode_t mode = static_cast<mode_t>(va_arg(args, int));
-            va_end(args);
-            r = real_open(path, flags, mode);
-        } else {
-            r = real_open(path, flags);
-        }
-        wv_read_trace("open", path, r, r < 0 ? errno : 0, __builtin_return_address(0));
-        ns_trace_libc_call("open", -1, path, flags, r, r < 0 ? errno : 0,
-                            __builtin_return_address(0), path);
-        return r;
-    }
-    // Check hidden paths
-    if (is_path_hidden(path)) {
-        errno = ENOENT;
-        return -1;
-    }
-
-    // Serve spoofed /proc/self files — packer shells read cmdline/maps
-    // via open() during their environment checks, long before any Java
-    // code runs. Only fopen() was spoofed previously, which native code
-    // rarely uses.
-    if ((flags & O_ACCMODE) == O_RDONLY) {
-        ProcSpoofKind kind = match_proc_spoof(path);
-        if (kind != PROC_SPOOF_NONE) {
-            int fd = make_proc_spoof_fd(kind, path);
-            if (fd >= 0) return fd;
-        }
-    }
-
-    std::string redirected = redirect_path(path);
-    const char* actual_path = redirected.empty() ? path : redirected.c_str();
-
-    if (!redirected.empty()) {
-        LOGD("open: %s -> %s", path, actual_path);
-    }
-
-    if (flags & O_CREAT) {
-        va_list args;
-        va_start(args, flags);
-        mode_t mode = static_cast<mode_t>(va_arg(args, int));
-        va_end(args);
-        int r = real_open(actual_path, flags, mode);
-        wv_read_trace("open", path, r, r < 0 ? errno : 0, __builtin_return_address(0));
-        ns_trace_libc_call("open", -1, path, flags, r, r < 0 ? errno : 0,
-                            __builtin_return_address(0), actual_path);
-        return r;
-    }
-    int r = real_open(actual_path, flags);
-    wv_read_trace("open", path, r, r < 0 ? errno : 0, __builtin_return_address(0));
-    ns_trace_libc_call("open", -1, path, flags, r, r < 0 ? errno : 0,
-                        __builtin_return_address(0), actual_path);
-    return r;
-}
 
 /**
  * Hooked openat() — redirects file paths to sandbox, hides paths.
  */
-int hooked_openat(int dirfd, const char* path, int flags, ...) {
-    if (ns_observe_only(__builtin_return_address(0))) {
-        int r;
-        if (flags & O_CREAT) {
-            va_list args;
-            va_start(args, flags);
-            mode_t mode = static_cast<mode_t>(va_arg(args, int));
-            va_end(args);
-            r = real_openat(dirfd, path, flags, mode);
-        } else {
-            r = real_openat(dirfd, path, flags);
-        }
-        wv_read_trace("openat", path, r, r < 0 ? errno : 0, __builtin_return_address(0));
-        ns_trace_libc_call("openat", dirfd, path, flags, r, r < 0 ? errno : 0,
-                            __builtin_return_address(0), path);
-        return r;
-    }
-    if (is_path_hidden(path)) {
-        errno = ENOENT;
-        return -1;
-    }
-
-    // Serve spoofed /proc/self files for absolute paths (dirfd is
-    // ignored for absolute paths by the kernel anyway).
-    if (path != nullptr && path[0] == '/' && (flags & O_ACCMODE) == O_RDONLY) {
-        ProcSpoofKind kind = match_proc_spoof(path);
-        if (kind != PROC_SPOOF_NONE) {
-            int fd = make_proc_spoof_fd(kind, path);
-            if (fd >= 0) return fd;
-        }
-    }
-
-    std::string redirected = redirect_path(path);
-    const char* actual_path = redirected.empty() ? path : redirected.c_str();
-
-    if (!redirected.empty()) {
-        LOGD("openat: %s -> %s", path, actual_path);
-    }
-
-    if (flags & O_CREAT) {
-        va_list args;
-        va_start(args, flags);
-        mode_t mode = static_cast<mode_t>(va_arg(args, int));
-        va_end(args);
-        int r = real_openat(dirfd, actual_path, flags, mode);
-        wv_read_trace("openat", path, r, r < 0 ? errno : 0, __builtin_return_address(0));
-        ns_trace_libc_call("openat", dirfd, path, flags, r, r < 0 ? errno : 0,
-                            __builtin_return_address(0), actual_path);
-        return r;
-    }
-    int r = real_openat(dirfd, actual_path, flags);
-    wv_read_trace("openat", path, r, r < 0 ? errno : 0, __builtin_return_address(0));
-    ns_trace_libc_call("openat", dirfd, path, flags, r, r < 0 ? errno : 0,
-                        __builtin_return_address(0), actual_path);
-    return r;
-}
 
 /**
  * Hooked access() — checks sandbox path instead, hides paths.
  */
-int hooked_access(const char* path, int mode) {
-    if (ns_observe_only(__builtin_return_address(0))) {
-        const int r = real_access(path, mode);
-        ns_trace_libc_call("access", -1, path, mode, r, r < 0 ? errno : 0,
-                            __builtin_return_address(0), path);
-        return r;
-    }
-    if (is_path_hidden(path)) {
-        errno = ENOENT;
-        return -1;
-    }
-
-    std::string redirected = redirect_path(path);
-    const char* actual_path = redirected.empty() ? path : redirected.c_str();
-
-    const int r = real_access(actual_path, mode);
-    ns_trace_libc_call("access", -1, path, mode, r, r < 0 ? errno : 0,
-                        __builtin_return_address(0), actual_path);
-    return r;
-}
 
 /**
  * Hooked stat() — stats sandbox path instead, hides paths.
  */
-int hooked_stat(const char* path, struct stat* buf) {
-    if (ns_observe_only(__builtin_return_address(0))) {
-        const int r = real_stat(path, buf);
-        ns_trace_libc_call("stat", -1, path, 0, r, r < 0 ? errno : 0,
-                            __builtin_return_address(0), path);
-        return r;
-    }
-    if (is_path_hidden(path)) {
-        errno = ENOENT;
-        return -1;
-    }
-
-    std::string redirected = redirect_path(path);
-    const char* actual_path = redirected.empty() ? path : redirected.c_str();
-
-    const int r = real_stat(actual_path, buf);
-    ns_trace_libc_call("stat", -1, path, 0, r, r < 0 ? errno : 0,
-                        __builtin_return_address(0), actual_path);
-    return r;
-}
 
 /**
  * Hooked lstat() — lstats sandbox path instead, hides paths.
  */
-int hooked_lstat(const char* path, struct stat* buf) {
-    if (ns_observe_only(__builtin_return_address(0))) {
-        const int r = real_lstat(path, buf);
-        ns_trace_libc_call("lstat", -1, path, 0, r, r < 0 ? errno : 0,
-                            __builtin_return_address(0), path);
-        return r;
-    }
-    if (is_path_hidden(path)) {
-        errno = ENOENT;
-        return -1;
-    }
-
-    std::string redirected = redirect_path(path);
-    const char* actual_path = redirected.empty() ? path : redirected.c_str();
-
-    const int r = real_lstat(actual_path, buf);
-    ns_trace_libc_call("lstat", -1, path, 0, r, r < 0 ? errno : 0,
-                        __builtin_return_address(0), actual_path);
-    return r;
-}
 
 /**
  * Hooked readlink() — returns sandbox path instead.
  */
-ssize_t hooked_readlink(const char* path, char* buf, size_t bufsiz) {
-    if (ns_observe_only(__builtin_return_address(0))) {
-        const ssize_t r = real_readlink(path, buf, bufsiz);
-        ns_trace_libc_call("readlink", -1, path, 0, static_cast<int>(r), r < 0 ? errno : 0,
-                            __builtin_return_address(0), path);
-        return r;
-    }
-    if (is_path_hidden(path)) {
-        errno = ENOENT;
-        return -1;
-    }
-
-    // Spoof /proc/self/exe
-    if (is_proc_self_path(path) && strcmp(path, "/proc/self/exe") == 0 &&
-        !g_spoofed_package_name.empty()) {
-        // Return a fake exe path
-        std::string fake = "/system/bin/app_process64";
-        size_t len = fake.length();
-        if (len > bufsiz) len = bufsiz;
-        memcpy(buf, fake.c_str(), len);
-        return static_cast<ssize_t>(len);
-    }
-
-    std::string redirected = redirect_path(path);
-    const char* actual_path = redirected.empty() ? path : redirected.c_str();
-
-    ssize_t n = real_readlink(actual_path, buf, bufsiz);
-    // When spoofing is armed, rewrite the RESULT if it names a virtual
-    // path. Directory enumerators learn the world from readlink targets
-    // (above all the /proc/*/fd symlink walk a packer shell performs),
-    // not from the paths passed in — fd targets must not leak the host
-    // layout, other guests' identities, or the word "virtual".
-    if (n > 0 && !g_spoofed_package_name.empty()) {
-        std::string target(buf, static_cast<size_t>(n));
-        std::string rewritten;
-        if (rewrite_virtual_path(target, rewritten)) {
-            size_t len = rewritten.length();
-            if (len > bufsiz) len = bufsiz;
-            memcpy(buf, rewritten.c_str(), len);
-            static int logged = 0;
-            if (logged < 5) {
-                logged++;
-                LOGI("readlink: rewrote target %s -> %s",
-                     target.c_str(), rewritten.c_str());
-            }
-            return static_cast<ssize_t>(len);
-        }
-    }
-    return n;
-}
 
 /**
  * Hooked fopen() — redirects file paths to sandbox, hides paths.
  */
-FILE* hooked_fopen(const char* path, const char* mode) {
-    if (is_path_hidden(path)) {
-        errno = ENOENT;
-        return nullptr;
-    }
-
-    // Spoof /proc/<pid>/stat and /proc/<pid>/task/<tid>/{cmdline,comm,
-    // status,stat} through the shared matcher — the per-file branches
-    // below only cover the top-level /proc/self forms.
-    {
-        ProcSpoofKind kind = match_proc_spoof(path);
-        if (kind == PROC_SPOOF_STAT ||
-            (kind != PROC_SPOOF_NONE && strstr(path, "/task/") != nullptr)) {
-            int fd = make_proc_spoof_fd(kind, path);
-            if (fd >= 0) {
-                FILE* f = fdopen(fd, mode != nullptr ? mode : "r");
-                if (f != nullptr) return f;
-                close(fd);
-            }
-        }
-    }
-
-    // Spoof /proc/self/cmdline
-    if (is_proc_self_path(path) && strcmp(path, "/proc/self/cmdline") == 0 &&
-        !g_spoofed_package_name.empty()) {
-        // Create a temp file with spoofed cmdline
-        FILE* tmp = tmpfile();
-        if (tmp) {
-            fwrite(g_spoofed_package_name.c_str(), 1, g_spoofed_package_name.length() + 1, tmp);
-            fseek(tmp, 0, SEEK_SET);
-            return tmp;
-        }
-    }
-
-    // Spoof /proc/self/comm
-    if (is_proc_self_path(path) && strcmp(path, "/proc/self/comm") == 0 &&
-        !g_spoofed_package_name.empty()) {
-        FILE* tmp = tmpfile();
-        if (tmp) {
-            std::string comm = g_spoofed_package_name.substr(0, 15) + "\n";
-            fwrite(comm.c_str(), 1, comm.length(), tmp);
-            fseek(tmp, 0, SEEK_SET);
-            return tmp;
-        }
-    }
-
-    // Spoof /proc/self/maps — guest paths rewritten to a stock-install
-    // layout, host/engine lines dropped (shared with the open() path)
-    if (is_proc_self_path(path) && strcmp(path, "/proc/self/maps") == 0 &&
-        !g_spoofed_package_name.empty()) {
-        std::string content = build_spoofed_maps();
-        if (!content.empty()) {
-            FILE* tmp = tmpfile();
-            if (tmp) {
-                fwrite(content.data(), 1, content.size(), tmp);
-                fseek(tmp, 0, SEEK_SET);
-                return tmp;
-            }
-        }
-    }
-
-    // Spoof /proc/self/status — real content, Name line replaced
-    if (is_proc_self_path(path) && strcmp(path, "/proc/self/status") == 0 &&
-        !g_spoofed_package_name.empty()) {
-        std::string content = build_spoofed_status();
-        if (!content.empty()) {
-            FILE* tmp = tmpfile();
-            if (tmp) {
-                fwrite(content.data(), 1, content.size(), tmp);
-                fseek(tmp, 0, SEEK_SET);
-                return tmp;
-            }
-        }
-    }
-
-    std::string redirected = redirect_path(path);
-    const char* actual_path = redirected.empty() ? path : redirected.c_str();
-
-    if (!redirected.empty()) {
-        LOGD("fopen: %s -> %s", path, actual_path);
-    }
-
-    return real_fopen(actual_path, mode);
-}
 
 // ==================== PropTrace (v32, diagnostic, record-only) ====================
 //
@@ -937,143 +592,18 @@ FILE* hooked_fopen(const char* path, const char* mode) {
  * nativeInit's one-shot patch pass; without this, none of the hooks —
  * including the /proc/self spoofing — apply to the shell's own calls.
  */
-void* hooked_dlopen(const char* filename, int flags) {
-    // v141 probe: log every dlopen for the CM guest, before AND after.
-    // The v140 SIGSEGV happens INSIDE real_dlopen (the .so's init), so
-    // the last enter line without a matching exit line IS the crashing
-    // .so. CM-gated via g_spoofed_package_name (same gate as v57).
-    const bool v141 = (g_spoofed_package_name ==
-                       "com.greenpoint.android.mc10086.activity");
-    if (v141) {
-        std::string redir = redirect_path(filename);
-        LOGI("v141 dlopen enter file=%s redir=%s",
-             filename != nullptr ? filename : "(null)",
-             redir.empty() ? "-" : redir.c_str());
-    }
-    void* handle = real_dlopen != nullptr ? real_dlopen(filename, flags) : nullptr;
-    if (v141) {
-        LOGI("v141 dlopen exit file=%s handle=%p",
-             filename != nullptr ? filename : "(null)", handle);
-    }
-    if (handle != nullptr) {
-        diag_probe_dlinfo(handle, filename);   // v150-步骤0：验证 dlinfo 可用性
-        if (g_load_monitor.load(std::memory_order_relaxed)) {
-            char line[384];
-            char who[96] = "?";
-            diag_caller(__builtin_return_address(0), who, sizeof(who));
-            snprintf(line, sizeof(line),
-                     "load monitor hit exit=dlopen file=%s who=%s\n",
-                     filename != nullptr ? filename : "(null)", who);
-            ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
-        }
-        // F1+F2：优先在返回点**同步** patch 刚加载的这一个库。
-        // 注意不能再用 should_request_pass_for 门控：dlopen 的 filename 常是相对名
-        // （libfoo.so），classify_lib 拿不到路径会判 kSkip，把同步路径整条挡掉。
-        // 判断交给 patch_just_loaded 内部（尾匹配定位 + patch_library_got 的完整过滤链）。
-        if (is_graphics_load(filename)) {
-            char gline[256];
-            snprintf(gline, sizeof(gline),
-                     "load monitor skip graphics: %s\n",
-                     filename != nullptr ? filename : "(null)");
-            ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", gline);
-        } else if (filename != nullptr && filename[0] != '\0') {
-            // 只有"拿不到锁"才投异步；kNotFound 多为 dex/已 patch，投异步纯浪费
-            if (patch_just_loaded(filename) == JustLoadedResult::kLocked) request_patch_pass();
-        }
-    }
-    return handle;
-}
 
 /**
  * Hooked android_dlopen_ext() — same late-patch behavior as dlopen.
  * This is the entry point the native loader itself uses for
  * namespaced library loads (System.loadLibrary).
  */
-void* hooked_android_dlopen_ext(const char* filename, int flags,
-                                       const android_dlextinfo* extinfo) {
-    // v141 probe: same enter/exit logging as hooked_dlopen. This is the
-    // entry point the native loader uses for System.loadLibrary, so it
-    // is the one the v140 crash path goes through.
-    const bool v141 = (g_spoofed_package_name ==
-                       "com.greenpoint.android.mc10086.activity");
-    if (v141) {
-        std::string redir = redirect_path(filename);
-        LOGI("v141 dlopen_ext enter file=%s redir=%s",
-             filename != nullptr ? filename : "(null)",
-             redir.empty() ? "-" : redir.c_str());
-    }
-    void* handle = real_android_dlopen_ext != nullptr
-        ? real_android_dlopen_ext(filename, flags, extinfo) : nullptr;
-    if (v141) {
-        LOGI("v141 dlopen_ext exit file=%s handle=%p",
-             filename != nullptr ? filename : "(null)", handle);
-    }
-    if (handle != nullptr) {
-        diag_probe_dlinfo(handle, filename);   // v150-步骤0：验证 dlinfo 可用性
-        // 观测：这次加载是否经由我们 patch 的加载入口被接住（M1/M2 生效的直接证据）
-        if (g_load_monitor.load(std::memory_order_relaxed)) {
-            char line[384];
-            char who[96] = "?";
-            diag_caller(__builtin_return_address(0), who, sizeof(who));
-            snprintf(line, sizeof(line),
-                     "load monitor hit exit=android_dlopen_ext file=%s who=%s\n",
-                     filename != nullptr ? filename : "(null)", who);
-            ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
-        }
-        if (is_graphics_load(filename)) {
-            char gline[256];
-            snprintf(gline, sizeof(gline), "load monitor skip graphics: %s\n",
-                     filename != nullptr ? filename : "(null)");
-            ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", gline);
-        } else if (filename != nullptr && filename[0] != '\0') {
-            if (patch_just_loaded(filename) == JustLoadedResult::kLocked) request_patch_pass();
-        }
-    }
-    return handle;
-}
 
 /**
  * __loader_android_dlopen_ext 的 hook：libdl 内部转调的实际入口（比公开版多 caller_addr）。
  * 只在加载监视放行它时才会被打上槽；语义与 hooked_android_dlopen_ext 相同：
  * 真加载 → patch 新库 → 原样返回。
  */
-void* hooked_loader_android_dlopen_ext(
-    const char* filename, int flags, const android_dlextinfo* extinfo,
-    const void* caller_addr) {
-    if (real_loader_android_dlopen_ext == nullptr) {
-        real_loader_android_dlopen_ext =
-            (orig_loader_android_dlopen_ext_t)dlsym(
-                RTLD_DEFAULT, "__loader_android_dlopen_ext");
-        if (real_loader_android_dlopen_ext == nullptr) {
-            // 极端情况：符号不存在时保持原语义不可用（不吞调用）
-            return nullptr;
-        }
-    }
-    void* handle = real_loader_android_dlopen_ext(filename, flags, extinfo, caller_addr);
-    if (handle != nullptr) {
-        diag_probe_dlinfo(handle, filename);   // v150-步骤0：验证 dlinfo 可用性
-        if (g_load_monitor.load(std::memory_order_relaxed)) {
-            char line[384];
-            char who[96] = "?";
-            diag_caller(caller_addr != nullptr ? const_cast<void*>(caller_addr)
-                                               : __builtin_return_address(0),
-                        who, sizeof(who));
-            snprintf(line, sizeof(line),
-                     "load monitor hit exit=__loader_android_dlopen_ext file=%s who=%s\n",
-                     filename != nullptr ? filename : "(null)", who);
-            ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", line);
-        }
-        if (is_graphics_load(filename)) {
-            char gline[256];
-            snprintf(gline, sizeof(gline), "load monitor skip graphics: %s\n",
-                     filename != nullptr ? filename : "(null)");
-            ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log", gline);
-        } else if (filename != nullptr && filename[0] != '\0') {
-            if (patch_just_loaded(filename) == JustLoadedResult::kLocked) request_patch_pass();
-        }
-    }
-    return handle;
-}
 
 // ==================== Diagnostic hooks (log-only) ====================
 //
@@ -1094,39 +624,7 @@ void* hooked_loader_android_dlopen_ext(
 // silent unless the v89 probe is armed. Cap 4096, then one CAP line.
 
 
-int hooked_dl_iterate_phdr(int (*callback)(struct dl_phdr_info*, size_t, void*),
-                                  void* data) {
-    static int logged = 0;
-    if (logged < 10) {
-        logged++;
-        char who[128], cb_who[128];
-        diag_caller(__builtin_return_address(0), who, sizeof(who));
-        diag_caller((void*)callback, cb_who, sizeof(cb_who));
-        LOGI("DIAG dl_iterate_phdr called by %s (callback in %s)", who, cb_who);
-    }
-    if (real_dl_iterate_phdr) return real_dl_iterate_phdr(callback, data);
-    return -1;
-}
 
-long hooked_ptrace(int request, ...) {
-    va_list ap;
-    va_start(ap, request);
-    pid_t pid = va_arg(ap, pid_t);
-    void* addr = va_arg(ap, void*);
-    void* data = va_arg(ap, void*);
-    va_end(ap);
-    static int logged = 0;
-    if (logged < 30) {
-        logged++;
-        char who[128];
-        diag_caller(__builtin_return_address(0), who, sizeof(who));
-        LOGI("DIAG ptrace req=%d pid=%d addr=%p data=%p by %s",
-             request, (int)pid, addr, data, who);
-    }
-    if (real_ptrace) return real_ptrace(request, pid, addr, data);
-    errno = ENOSYS;
-    return -1;
-}
 
 // v72: reentrancy guards must never touch TLS/emutls or malloc.
 // fix-draft-hooked-syscall-emutls-reentrancy.md (proven at launch44,
@@ -1151,198 +649,22 @@ long hooked_ptrace(int request, ...) {
 extern "C" long nv_seccomp_svc(long nr, long a0, long a1, long a2,
                                long a3);
 
-static NvTidSlot* nv_tid_acquire(NvTidSlot* table) {
-    // v74: do NOT call libc gettid() here. On Android 17 bionic,
-    // gettid()'s slow path (taken whenever the calling thread's
-    // TLS tid cache is cold — e.g. payload code running on a
-    // hand-rolled stack/TLS) is `mov w0, #__NR_gettid; bl
-    // syscall@plt`, and the syscall symbol is GOT-hooked to
-    // hooked_syscall: acquire -> gettid -> syscall -> hooked_syscall
-    // -> acquire ... recursed until the stack guard page
-    // (launches 95/96: main thread wedged before StartPage,
-    // fault x0=0xb2 at hooked_syscall+0x20). The exempt trampoline
-    // issues the svc directly: no PLT, no libc, no recursion.
-    // (The trampoline exists only on aarch64; the 32-bit build
-    // keeps the libc call — the supervisor path is arm64-only.)
-#if defined(__aarch64__)
-    pid_t t = static_cast<pid_t>(
-        nv_seccomp_svc(__NR_gettid, 0, 0, 0, 0));
-#else
-    pid_t t = gettid();
-#endif
-    NvTidSlot& s = table[t & 255];
-    if (s.tid != t) {
-        if (s.tid != 0) return nullptr;  // slot owned by a live tid
-        s.tid = t;
-    }
-    if (s.depth > 0) return nullptr;    // re-entry: skip, no leak
-    s.depth = 1;
-    return &s;
-}
-static void nv_tid_release(NvTidSlot* s) {
-    if (s) s->depth = 0;
-}
 
-long hooked_syscall(long number, ...) {
-    va_list ap;
-    va_start(ap, number);
-    long a1 = va_arg(ap, long);
-    long a2 = va_arg(ap, long);
-    long a3 = va_arg(ap, long);
-    long a4 = va_arg(ap, long);
-    long a5 = va_arg(ap, long);
-    long a6 = va_arg(ap, long);
-    va_end(ap);
 
-    NvTidSlot* guard = nv_tid_acquire(g_tid_slots);
-    if (guard) {
-        // aarch64 numbers of interest: faccessat=48, openat=56, close=57,
-        // getdents64=61, read=63, pread64=67, readlinkat=78,
-        // newfstatat=79, ptrace=117, kill=129, tgkill=131, clone=220
-        bool interesting = number == 48 || number == 56 || number == 57 ||
-                           number == 61 || number == 63 || number == 67 ||
-                           number == 78 || number == 79 || number == 117 ||
-                           number == 129 || number == 131 || number == 220;
-        static int logged_int = 0, logged_other = 0;
-        if ((interesting && logged_int < 40) || (!interesting && logged_other < 10)) {
-            if (interesting) logged_int++; else logged_other++;
-            char who[128];
-            diag_caller(__builtin_return_address(0), who, sizeof(who));
-            if (number == 56 && a2 != 0) {
-                LOGI("DIAG syscall openat dirfd=%ld path=%s by %s",
-                     a1, (const char*)a2, who);
-            } else {
-                LOGI("DIAG syscall nr=%ld a1=%ld a2=%ld a3=%ld by %s",
-                     number, a1, a2, a3, who);
-            }
-        }
-        nv_tid_release(guard);
-    }
-    if (real_syscall) return real_syscall(number, a1, a2, a3, a4, a5, a6);
-    errno = ENOSYS;
-    return -1;
-}
-
-pid_t hooked_fork() {
-    static int logged = 0;
-    bool log_it = logged < 10;
-    if (log_it) {
-        logged++;
-        char who[128];
-        diag_caller(__builtin_return_address(0), who, sizeof(who));
-        LOGI("DIAG fork called by %s (in pid %d)", who, (int)getpid());
-    }
-    pid_t r = real_fork ? real_fork() : -1;
-    if (log_it) LOGI("DIAG fork returned %d in pid %d", (int)r, (int)getpid());
-    return r;
-}
 
 /* ===== 文件系统 hook 观测设施（类型与状态声明在 state.h，N-1 搬出） ===== */
 
 
 
 
-DIR* hooked_opendir(const char* path) {
-    if (path != nullptr && strstr(path, "/proc") != nullptr) {
-        static int logged = 0;
-        if (logged < 20) {
-            logged++;
-            char who[128];
-            diag_caller(__builtin_return_address(0), who, sizeof(who));
-            LOGI("DIAG opendir %s by %s", path, who);
-        }
-    }
-    if (real_opendir == nullptr) return nullptr;
-    // 目录列举也必须走重定向：否则应用列的是宿主目录，而文件写在沙箱
-    std::string redirected = redirect_path(path);
-    if (!redirected.empty()) {
-        DIR* d = real_opendir(redirected.c_str());
-        fs_note(&g_fs_opendir_stats, "opendir", path, redirected.c_str(),
-                d == nullptr ? errno : 0);
-        ns_trace_libc_call("opendir", -1, path, 0, d == nullptr ? -1 : 0,
-                            d == nullptr ? errno : 0, __builtin_return_address(0));
-        return d;
-    }
-    DIR* d0 = real_opendir(path);
-    if (d0 == nullptr) fs_note(&g_fs_opendir_stats, "opendir", path, nullptr, errno);
-    else g_fs_opendir_stats.total.fetch_add(1);
-    ns_trace_libc_call("opendir", -1, path, 0, d0 == nullptr ? -1 : 0,
-                        d0 == nullptr ? errno : 0, __builtin_return_address(0));
-    return d0;
-}
 
 /* mkdir/mkdirat: 只建最后一级（AOSP 语义），父目录缺失时返回 -1/ENOENT。 */
-int hooked_mkdir(const char* path, mode_t mode) {
-    if (real_mkdir == nullptr) { errno = ENOSYS; return -1; }
-    std::string redirected = redirect_path(path);
-    if (!redirected.empty()) {
-        int r = real_mkdir(redirected.c_str(), mode);
-        fs_note(&g_fs_mkdir_stats, "mkdir", path, redirected.c_str(),
-                r == 0 ? 0 : errno);
-        return r;
-    }
-    int r0 = real_mkdir(path, mode);
-    if (r0 == 0) g_fs_mkdir_stats.total.fetch_add(1);
-    else fs_note(&g_fs_mkdir_stats, "mkdir", path, nullptr, errno);
-    return r0;
-}
 
-int hooked_mkdirat(int dirfd, const char* path, mode_t mode) {
-    if (real_mkdirat == nullptr) { errno = ENOSYS; return -1; }
-    if (path != nullptr && path[0] == '/') {
-        std::string redirected = redirect_path(path);
-        if (!redirected.empty()) {
-            LOGD("mkdirat(abs): %s -> %s", path, redirected.c_str());
-            return real_mkdirat(dirfd, redirected.c_str(), mode);
-        }
-    }
-    return real_mkdirat(dirfd, path, mode);
-}
 
 /* unlink/unlinkat: 安全红线 —— 不重定向会删到宿主真实文件。 */
-int hooked_unlink(const char* path) {
-    if (real_unlink == nullptr) { errno = ENOSYS; return -1; }
-    std::string redirected = redirect_path(path);
-    if (!redirected.empty()) {
-        int r = real_unlink(redirected.c_str());
-        fs_note(&g_fs_unlink_stats, "unlink", path, redirected.c_str(),
-                r == 0 ? 0 : errno);
-        return r;
-    }
-    int r0 = real_unlink(path);
-    if (r0 == 0) g_fs_unlink_stats.total.fetch_add(1);
-    else fs_note(&g_fs_unlink_stats, "unlink", path, nullptr, errno);
-    return r0;
-}
 
-int hooked_unlinkat(int dirfd, const char* path, int flags) {
-    if (real_unlinkat == nullptr) { errno = ENOSYS; return -1; }
-    if (path != nullptr && path[0] == '/') {
-        std::string redirected = redirect_path(path);
-        if (!redirected.empty()) {
-            LOGD("unlinkat(abs): %s -> %s", path, redirected.c_str());
-            return real_unlinkat(dirfd, redirected.c_str(), flags);
-        }
-    }
-    return real_unlinkat(dirfd, path, flags);
-}
 
 /* rename: 源/目标各自翻译（保存网页的「临时 -> 正式」这一步）。 */
-int hooked_rename(const char* oldpath, const char* newpath) {
-    if (real_rename == nullptr) { errno = ENOSYS; return -1; }
-    if (ns_observe_only(__builtin_return_address(0))) {
-        return real_rename(oldpath, newpath);
-    }
-    std::string srcR = redirect_path(oldpath);
-    std::string dstR = redirect_path(newpath);
-    const char* src = srcR.empty() ? oldpath : srcR.c_str();
-    const char* dst = dstR.empty() ? newpath : dstR.c_str();
-    int r = real_rename(src, dst);
-    bool hit = !srcR.empty() || !dstR.empty();
-    fs_note(&g_fs_rename_stats, "rename", oldpath, hit ? dst : nullptr,
-            r == 0 ? 0 : errno);
-    return r;
-}
 
 /**
  * v87 (diagnostic only): hooked mmap() — record-only Tier 1 probe.
@@ -1354,24 +676,6 @@ int hooked_rename(const char* oldpath, const char* newpath) {
  * compare, an atomic counter, LOGI and real_mmap — no libc call that
  * could route through a patched PLT entry.
  */
-void* hooked_mmap(void* addr, size_t length, int prot, int flags,
-                         int fd, off_t offset) {
-    if (g_v87_window_open.load(std::memory_order_relaxed) &&
-        (g_v87_probe_all ||
-         g_spoofed_package_name ==
-             "com.greenpoint.android.mc10086.activity") &&
-        fd == -1 && (flags & MAP_ANONYMOUS) != 0 &&
-        (prot & PROT_EXEC) != 0 &&
-        length >= (size_t)(512 << 10) && length <= (size_t)(1024 << 10)) {
-        int n = g_v87_mmap_logged.fetch_add(1, std::memory_order_relaxed);
-        if (n < 512) {
-            LOGI("V87 MMAP addr=%p len=%zu prot=0x%x flags=0x%x fd=%d",
-                 addr, length, prot, flags, fd);
-        }
-    }
-    if (real_mmap) return real_mmap(addr, length, prot, flags, fd, offset);
-    return nullptr;
-}
 
 /**
  * v89 (diagnostic only): GOT mprotect control witness. Records every
@@ -1382,22 +686,6 @@ void* hooked_mmap(void* addr, size_t length, int prot, int flags,
  * and is the seccomp witness's job. Forbidden zone mirrors hooked_mmap:
  * integer compares, one atomic counter, LOGI, real_mprotect only.
  */
-int hooked_mprotect(void* addr, size_t length, int prot) {
-    if (g_v89_syscall &&
-        g_v89_window_open.load(std::memory_order_relaxed) &&
-        (g_v87_probe_all ||
-         g_spoofed_package_name ==
-             "com.greenpoint.android.mc10086.activity")) {
-        long n = g_v89g_mprotect_logged.fetch_add(1, std::memory_order_relaxed);
-        if (n < 4096) {
-            LOGI("V89G MPROTECT addr=%p len=%zu prot=0x%x", addr, length, prot);
-        } else if (n == 4096) {
-            LOGI("V89G CAP");
-        }
-    }
-    if (real_mprotect) return real_mprotect(addr, length, prot);
-    return -1;
-}
 
 // ==================== GOT/PLT Hook Installation ====================
 
@@ -1421,96 +709,8 @@ int hooked_mprotect(void* addr, size_t length, int prot) {
 // request or response content.
 // v148 事件类型与环形缓冲的声明在 state.h（N-1 搬出）
 
-static int64_t v148_wall_ms() {
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
 
-int hooked_connect(int sockfd, const struct sockaddr* addr,
-                          socklen_t addrlen) {
-    if (real_connect == nullptr) {
-        errno = ENOSYS;
-        return -1;
-    }
-    int rc = real_connect(sockfd, addr, addrlen);
-    if (rc < 0 && addr != nullptr &&
-        g_spoofed_package_name ==
-            "com.greenpoint.android.mc10086.activity") {
-        // Internet sockets only; AF_UNIX noise is skipped.
-        if (addr->sa_family == AF_INET || addr->sa_family == AF_INET6) {
-            int e = errno;
-            // v148: EINPROGRESS is NOT a failure. It is the normal
-            // "in progress" return of a non-blocking connect — Android
-            // timed Socket.connect takes this path for every attempt,
-            // then resolves the outcome via poll + SO_ERROR. v147
-            // recorded it and drowned real errors in noise. Pending
-            // connects are skipped without consuming a ring slot;
-            // only hard errors (refused, timeout, unreachable,
-            // reset, ...) are recorded.
-            if (e == EINPROGRESS) {
-                return rc;
-            }
-            int slot = g_v148_ring.reserve();
-            if (slot >= 0) {
-                V148Event& ev = g_v148_ring.slot(slot);
-                ev.wall_ms = v148_wall_ms();
-                ev.kind = 0;
-                ev.err = e;
-                ev.port = 0;
-                ev.ip[0] = '\0';
-                ev.host[0] = '\0';
-                if (addr->sa_family == AF_INET &&
-                    addrlen >= static_cast<socklen_t>(sizeof(struct sockaddr_in))) {
-                    const struct sockaddr_in* in =
-                        reinterpret_cast<const struct sockaddr_in*>(addr);
-                    ev.port = ntohs(in->sin_port);
-                    inet_ntop(AF_INET, &in->sin_addr, ev.ip, sizeof(ev.ip));
-                } else if (addr->sa_family == AF_INET6 &&
-                           addrlen >= static_cast<socklen_t>(sizeof(struct sockaddr_in6))) {
-                    const struct sockaddr_in6* in6 =
-                        reinterpret_cast<const struct sockaddr_in6*>(addr);
-                    ev.port = ntohs(in6->sin6_port);
-                    inet_ntop(AF_INET6, &in6->sin6_addr, ev.ip,
-                              sizeof(ev.ip));
-                }
-                g_v148_ring.publish(slot);
-            }
-        }
-    }
-    return rc;
-}
 
-int hooked_getaddrinfo(const char* node, const char* service,
-                              const struct addrinfo* hints,
-                              struct addrinfo** res) {
-    if (real_getaddrinfo == nullptr) {
-        return EAI_SYSTEM;
-    }
-    int rc = real_getaddrinfo(node, service, hints, res);
-    if (rc != 0 &&
-        g_spoofed_package_name ==
-            "com.greenpoint.android.mc10086.activity") {
-        int slot = g_v148_ring.reserve();
-        if (slot >= 0) {
-            V148Event& ev = g_v148_ring.slot(slot);
-            ev.wall_ms = v148_wall_ms();
-            ev.kind = 1;
-            ev.err = rc;
-            ev.port = 0;
-            ev.ip[0] = '\0';
-            if (node != nullptr) {
-                strncpy(ev.host, node, sizeof(ev.host) - 1);
-                ev.host[sizeof(ev.host) - 1] = '\0';
-            } else {
-                strncpy(ev.host, "(null)", sizeof(ev.host) - 1);
-                ev.host[sizeof(ev.host) - 1] = '\0';
-            }
-            g_v148_ring.publish(slot);
-        }
-    }
-    return rc;
-}
 
 /**
  * Hook entry: maps a symbol name to our hook function and the saved original pointer.

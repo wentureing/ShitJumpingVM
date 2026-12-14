@@ -47,4 +47,11 @@ int hooked_getaddrinfo(const char* node, const char* service,
                               const struct addrinfo* hints,
                               struct addrinfo** res);
 
+// ---- proc_hooks.cpp：tid 槽（seccomp 也调用）----
+struct NvTidSlot;
+NvTidSlot* nv_tid_acquire(NvTidSlot* table);
+void nv_tid_release(NvTidSlot* s);
+extern "C" long nv_seccomp_svc(long nr, long a0, long a1, long a2, long a3);
+extern "C" char nv_seccomp_svc_point;
+
 #endif  // NEXTVM_HOOKS_API_H
