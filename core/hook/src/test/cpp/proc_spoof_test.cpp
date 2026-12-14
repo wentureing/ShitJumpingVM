@@ -1,9 +1,9 @@
 // 固定 core/proc_spoof 的纯逻辑：/proc 路径判定、status/stat 文本变换、maps 逐行变换。
 // 行为对照 native-hook.cpp 的 match_proc_spoof / build_spoofed_status / build_spoofed_stat /
 // build_spoofed_maps（搬出前的实现）。
-#include "proc_spoof.h"
+#include "proc/proc_spoof.h"
 
-#include "path_spoof.h"
+#include "path/path_spoof.h"
 
 #include <cstdio>
 #include <cstring>

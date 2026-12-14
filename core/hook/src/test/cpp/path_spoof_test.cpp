@@ -11,8 +11,8 @@
 #include <string>
 #include <vector>
 
-#include "path_rules.h"
-#include "path_spoof.h"
+#include "path/path_rules.h"
+#include "path/path_spoof.h"
 
 namespace {
 

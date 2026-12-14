@@ -1,6 +1,6 @@
 // /proc spoof 的纯逻辑：路径判定 + status/stat/maps 的文本变换。
 // 不读文件、不造 fd、不写日志；IO 与 memfd 留在 native-hook.cpp。
-// 说明见 docs/代码镜像/core/hook/cpp/core/proc_spoof.md
+// 说明见 docs/代码镜像/core/hook/cpp/core/proc/proc_spoof.md
 #ifndef NEXTVM_CORE_PROC_SPOOF_H
 #define NEXTVM_CORE_PROC_SPOOF_H
 

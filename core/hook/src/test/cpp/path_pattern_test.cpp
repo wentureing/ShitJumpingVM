@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <string>
 
-#include "path_pattern.h"
+#include "path/path_pattern.h"
 
 using namespace nextvm::path;
 

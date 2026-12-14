@@ -25,16 +25,16 @@
 #include <jni.h>
 
 // 纯逻辑（无 Android/JNI 依赖）：可被 host 侧 g++ 单测编译，见 docs/架构/架构-C++测试夹具设计.md
-#include "core/path_rules.h"
+#include "core/path/path_rules.h"
 // 路径伪装纯逻辑（N1a 搬出）；本文件只保留绑定全局状态的薄转发
-#include "core/path_spoof.h"
-#include "core/diag_path.h"
+#include "core/path/path_spoof.h"
+#include "core/path/diag_path.h"
 // 有界诊断记录缓冲（header-only，零堆分配）：v148 / FsRecord / JavaIo 三处共用机制
-#include "core/diag_ring.h"
+#include "core/diag/diag_ring.h"
 // GOT patch 纯计算（指针归一化 / 动态段解析 / 重定位遍历），host 可测
-#include "core/got_patch.h"
+#include "core/lib/got_patch.h"
 // /proc spoof 纯逻辑（路径判定 / status-stat-maps 文本变换），host 可测
-#include "core/proc_spoof.h"
+#include "core/proc/proc_spoof.h"
 // 跨 TU 共享的类型与状态（N-1）；定义仍在本文件，声明在 state.h
 #include "state/native_state.h"
 
@@ -42,15 +42,15 @@
 constexpr int kDiagMarkerCapacity = 64;
 // 命中"诊断前缀豁免"的 open 次数（供 hook stats 观测）
 // 库级 patch 作用域判定（N2-A 搬出）；本文件只保留日志文本与计数
-#include "core/lib_filter.h"
+#include "core/lib/lib_filter.h"
 // 库名匹配纯逻辑（basename / 尾匹配），host 可测
-#include "core/lib_name.h"
-#include "core/observe_filter.h"
-#include "core/maps_line.h"
+#include "core/lib/lib_name.h"
+#include "core/lib/observe_filter.h"
+#include "core/proc/maps_line.h"
 
 namespace mapsline = nextvm::mapsline;
 // 诊断白名单（由 core/common/src/main/resources/diag_channels.tsv 生成，勿手改）
-#include "core/diag_channels.inc"
+#include "core/diag/diag_channels.inc"
 #include <android/log.h>
 #include <dlfcn.h>
 #include <fcntl.h>

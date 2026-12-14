@@ -4,7 +4,7 @@
 // 为什么要单独处理：dlopen 的 filename 有四类形态（相对名 / 绝对路径 / 沙箱路径 /
 // "...apk!/lib/.../libfoo.so" 的 APK 内路径），而 dlpi_name 总是解压后的真实路径。
 //
-// 说明见 docs/代码镜像/core/hook/cpp/core/lib_name.md
+// 说明见 docs/代码镜像/core/hook/cpp/core/lib/lib_name.md
 #pragma once
 
 #include <cstddef>

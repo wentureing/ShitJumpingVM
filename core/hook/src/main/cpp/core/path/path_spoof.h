@@ -1,7 +1,7 @@
 // 路径伪装纯逻辑（无 Android / JNI 依赖）—— 供 native-hook.cpp 与 host 单测共用。
 //
 // 红线：不得 include <jni.h>、<android/*>、<link.h>、<sys/*>。
-// 说明见 docs/代码镜像/core/hook/cpp/core/path_spoof.md
+// 说明见 docs/代码镜像/core/hook/cpp/core/path/path_spoof.md
 #pragma once
 
 #include <cstddef>

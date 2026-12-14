@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-#include "diag_path.h"
+#include "path/diag_path.h"
 
 namespace {
 

@@ -2,7 +2,7 @@
 //
 // 这层从 native-hook.cpp 的 ns_observe_only 搬出来（2026-12-14），
 // 目的是可 host 测、且不在 hook 入口里做字符串判断。
-#include "observe_filter.h"
+#include "lib/observe_filter.h"
 
 #include <cstdio>
 

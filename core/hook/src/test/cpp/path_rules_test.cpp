@@ -12,7 +12,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "path_rules.h"
+#include "path/path_rules.h"
 
 namespace {
 

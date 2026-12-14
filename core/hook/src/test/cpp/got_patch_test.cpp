@@ -1,6 +1,6 @@
 // 固定 core/got_patch 的纯计算语义：指针归一化、256MB 窗口、动态段解析。
 // 行为对照 native-hook.cpp 的 patch_library_got（A 的 d_ptr 归一化，崩溃区）。
-#include "got_patch.h"
+#include "lib/got_patch.h"
 
 #include <cstdio>
 #include <cstring>

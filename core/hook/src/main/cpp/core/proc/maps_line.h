@@ -1,7 +1,7 @@
 // /proc/self/maps 行解析（纯逻辑，无 libc / Android / JNI 依赖）。
 //
 // 从 native-hook.cpp 的 sc_v91_snapshot 内联解析搬出（2026-12-14）。
-// 说明见 docs/代码镜像/core/hook/cpp/core/maps_line.md
+// 说明见 docs/代码镜像/core/hook/cpp/core/proc/maps_line.md
 #pragma once
 
 namespace nextvm {

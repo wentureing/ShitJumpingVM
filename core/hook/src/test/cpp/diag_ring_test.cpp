@@ -1,6 +1,6 @@
 // 固定 core/diag_ring.h 的语义：reserve/publish/drain 的满、回绕、一次性 drain，
 // 以及 OverwriteRing 的取模覆盖顺序。行为对照 native-hook.cpp 的 v148 / FsRecord 原实现。
-#include "diag_ring.h"
+#include "diag/diag_ring.h"
 
 #include <atomic>
 #include <cstdio>

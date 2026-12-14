@@ -1,7 +1,7 @@
 // 有界诊断记录缓冲（header-only，零堆分配）。
 // 两种淘汰策略：DropNewRing（满了丢新，一次性 drain）与 OverwriteRing（取模覆盖）。
 // 语义契约与 native-hook.cpp 里 v148 / FsRecord / JavaIoRecord 原实现逐条对齐；
-// 偏差与约束见 docs/代码镜像/core/hook/cpp/core/diag_ring.md。
+// 偏差与约束见 docs/代码镜像/core/hook/cpp/core/diag/diag_ring.md。
 #ifndef NEXTVM_CORE_DIAG_RING_H
 #define NEXTVM_CORE_DIAG_RING_H
 

@@ -1,7 +1,7 @@
 // 库级 GOT patch 作用域判定（纯逻辑，无 Android / JNI 依赖）。
 //
 // 判据与顺序逐字搬自 native-hook.cpp 的 patch_library_got（四级过滤）。
-// 说明见 docs/代码镜像/core/hook/cpp/core/lib_filter.md
+// 说明见 docs/代码镜像/core/hook/cpp/core/lib/lib_filter.md
 #pragma once
 
 namespace nextvm {

@@ -1,5 +1,5 @@
 // 路径伪装纯逻辑实现（从 native-hook.cpp 逐字搬出，包名参数化）。
-// 说明见 docs/代码镜像/core/hook/cpp/core/path_spoof.md
+// 说明见 docs/代码镜像/core/hook/cpp/core/path/path_spoof.md
 #include "path_spoof.h"
 
 #include <cstring>

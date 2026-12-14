@@ -1,7 +1,7 @@
 // 固定 core/maps_line 的行为：maps 行解析 / 可执行判定 / 匿名判定。
 //
 // 从 native-hook.cpp 的 sc_v91_snapshot 内联解析搬出（2026-12-14）。
-#include "maps_line.h"
+#include "proc/maps_line.h"
 
 #include <cstdio>
 

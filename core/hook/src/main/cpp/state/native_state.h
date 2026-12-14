@@ -26,8 +26,8 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
-#include "core/diag_path.h"
-#include "core/diag_ring.h"
+#include "core/path/diag_path.h"
+#include "core/diag/diag_ring.h"
 
 // ---- 类型（T1 从 native-hook.cpp 移出，定义照搬）----
 

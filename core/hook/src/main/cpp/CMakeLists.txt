@@ -11,17 +11,16 @@ set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 # Main hook library — outputs libnextvm-native.so to match System.loadLibrary("nextvm-native")
 add_library(nextvm-native SHARED
     native-hook.cpp
-    core/path_rules.cpp
-    core/path_pattern.cpp
-    core/path_spoof.cpp
-    core/lib_filter.cpp
-    core/diag_path.cpp
-    core/got_patch.cpp
-    core/proc_spoof.cpp
-    core/lib_name.cpp
-    core/observe_filter.cpp
-    core/maps_line.cpp
-
+    core/path/path_rules.cpp
+    core/path/path_pattern.cpp
+    core/path/path_spoof.cpp
+    core/lib/lib_filter.cpp
+    core/path/diag_path.cpp
+    core/lib/got_patch.cpp
+    core/proc/proc_spoof.cpp
+    core/lib/lib_name.cpp
+    core/lib/observe_filter.cpp
+    core/proc/maps_line.cpp
     # ---- 骨架（T0）：目录与文件占位，实现按 T3–T9 批次搬迁 ----
     # 设计：docs/设计/设计-native目录化与模块化-20261214.md
     state/native_state.cpp

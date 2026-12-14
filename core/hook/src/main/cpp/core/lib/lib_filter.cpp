@@ -1,5 +1,5 @@
 // 库级 GOT patch 作用域判定实现（逐字搬自 native-hook.cpp 的 patch_library_got 四级过滤）。
-// 说明见 docs/代码镜像/core/hook/cpp/core/lib_filter.md
+// 说明见 docs/代码镜像/core/hook/cpp/core/lib/lib_filter.md
 #include "lib_filter.h"
 
 #include <cstring>

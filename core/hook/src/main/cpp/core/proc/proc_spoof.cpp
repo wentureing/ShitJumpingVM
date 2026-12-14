@@ -1,11 +1,11 @@
 // /proc spoof 纯逻辑实现（从 native-hook.cpp 逐条搬出，全局状态参数化）。
-// 说明见 docs/代码镜像/core/hook/cpp/core/proc_spoof.md
+// 说明见 docs/代码镜像/core/hook/cpp/core/proc/proc_spoof.md
 #include "proc_spoof.h"
 
 #include <cstdlib>
 #include <cstring>
 
-#include "path_spoof.h"  // transform_maps_line：maps 行变换的唯一实现
+#include "../path/path_spoof.h"  // transform_maps_line：maps 行变换的唯一实现
 
 namespace nextvm {
 namespace procspoof {

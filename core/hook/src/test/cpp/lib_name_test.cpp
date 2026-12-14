@@ -2,7 +2,7 @@
 //
 // 这层以前散在 native-hook.cpp 里，出过"APK 内路径匹配不上导致同步 patch 全被跳过"
 // （实测 sync_patch 有值但大量 dlopen 走了异步）。
-#include "lib_name.h"
+#include "lib/lib_name.h"
 
 #include <cstdio>
 #include <cstring>

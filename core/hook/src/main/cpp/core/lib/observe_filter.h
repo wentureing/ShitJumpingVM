@@ -2,7 +2,7 @@
 //
 // 背景：对白名单观测库（libwebviewchromium）的 hook 只记录、不 translate。
 // 这里只负责"某个 caller 的 so 基名是否属于观测库"。
-// 说明见 docs/代码镜像/core/hook/cpp/core/observe_filter.md
+// 说明见 docs/代码镜像/core/hook/cpp/core/lib/observe_filter.md
 #pragma once
 
 namespace nextvm {

@@ -1,6 +1,6 @@
 // GOT patch 的纯计算部分：ELF 动态段解析、指针归一化/窗口校验、重定位条目筛选。
 // 不写内存、不 mprotect、不依赖 Android；执行层（写入/屏障/日志）留在 native-hook.cpp。
-// 说明见 docs/代码镜像/core/hook/cpp/core/got_patch.md
+// 说明见 docs/代码镜像/core/hook/cpp/core/lib/got_patch.md
 #ifndef NEXTVM_CORE_GOT_PATCH_H
 #define NEXTVM_CORE_GOT_PATCH_H
 

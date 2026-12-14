@@ -1,5 +1,5 @@
 // GOT patch 纯计算实现（从 native-hook.cpp 的 patch_library_got 逐段搬出，包名/句柄参数化）。
-// 说明见 docs/代码镜像/core/hook/cpp/core/got_patch.md
+// 说明见 docs/代码镜像/core/hook/cpp/core/lib/got_patch.md
 #include "got_patch.h"
 
 #include "lib_filter.h"  // should_patch_reloc：重定位类型筛选的唯一实现
