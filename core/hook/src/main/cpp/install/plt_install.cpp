@@ -17,6 +17,60 @@
 #include <link.h>
 #include <errno.h>
 
+struct HookEntry {
+    const char* symbol;
+    void* hook_func;
+    void** original_func;
+};
+
+static HookEntry g_hook_entries[] = {
+    {"open",                    (void*)hooked_open,                 (void**)&real_open},
+    {"openat",                  (void*)hooked_openat,               (void**)&real_openat},
+    {"access",                  (void*)hooked_access,               (void**)&real_access},
+    {"stat",                    (void*)hooked_stat,                 (void**)&real_stat},
+    {"lstat",                   (void*)hooked_lstat,                (void**)&real_lstat},
+    {"readlink",                (void*)hooked_readlink,             (void**)&real_readlink},
+    {"fopen",                   (void*)hooked_fopen,                (void**)&real_fopen},
+    {"__system_property_get",   (void*)hooked_system_property_get,  (void**)&real_system_property_get},
+    {"open64",                  (void*)hooked_open,                 (void**)&real_open},
+    {"openat64",                (void*)hooked_openat,               (void**)&real_openat},
+    {"fopen64",                 (void*)hooked_fopen,                (void**)&real_fopen},
+    {"dlopen",                  (void*)hooked_dlopen,               (void**)&real_dlopen},
+    {"android_dlopen_ext",      (void*)hooked_android_dlopen_ext,   (void**)&real_android_dlopen_ext},
+    {"__loader_android_dlopen_ext", (void*)hooked_loader_android_dlopen_ext,
+                                    (void**)&real_loader_android_dlopen_ext},
+    {"dl_iterate_phdr",         (void*)hooked_dl_iterate_phdr,      (void**)&real_dl_iterate_phdr},
+    {"ptrace",                  (void*)hooked_ptrace,               (void**)&real_ptrace},
+    {"syscall",                 (void*)hooked_syscall,              (void**)&real_syscall},
+    {"fork",                    (void*)hooked_fork,                 (void**)&real_fork},
+    {"opendir",                 (void*)hooked_opendir,              (void**)&real_opendir},
+    {"mkdir",                   (void*)hooked_mkdir,                (void**)&real_mkdir},
+    {"mkdirat",                 (void*)hooked_mkdirat,              (void**)&real_mkdirat},
+    {"unlink",                  (void*)hooked_unlink,               (void**)&real_unlink},
+    {"unlinkat",                (void*)hooked_unlinkat,             (void**)&real_unlinkat},
+    {"rename",                  (void*)hooked_rename,               (void**)&real_rename},
+    {"mmap",                    (void*)hooked_mmap,                 (void**)&real_mmap},
+    {"mprotect",                (void*)hooked_mprotect,             (void**)&real_mprotect},
+    {"connect",                 (void*)hooked_connect,              (void**)&real_connect},
+    {"getaddrinfo",             (void*)hooked_getaddrinfo,          (void**)&real_getaddrinfo},
+};
+constexpr int g_hook_count = sizeof(g_hook_entries) / sizeof(g_hook_entries[0]);
+
+constexpr int kAppliedSymsCap = 192;
+
+struct GotPatchCtx {
+    const char* lib_name = nullptr;
+    const char* only_symbol = nullptr;
+    int applied_here = 0;
+    int applied_jmprel = 0;
+    int applied_rela_dyn = 0;
+    char* applied_syms = nullptr;
+    int applied_syms_n = 0;
+    int matched_hook = -1;
+};
+
+
+
 bool is_address_readable(const void* addr, size_t len) {
     if (addr == nullptr) return false;
     uintptr_t uaddr = reinterpret_cast<uintptr_t>(addr);
@@ -645,55 +699,3 @@ bool install_plt_hooks() {
     LOGI("PLT hooks installed successfully");
     return true;
 }
-
-struct HookEntry {
-    const char* symbol;
-    void* hook_func;
-    void** original_func;
-};
-
-static HookEntry g_hook_entries[] = {
-    {"open",                    (void*)hooked_open,                 (void**)&real_open},
-    {"openat",                  (void*)hooked_openat,               (void**)&real_openat},
-    {"access",                  (void*)hooked_access,               (void**)&real_access},
-    {"stat",                    (void*)hooked_stat,                 (void**)&real_stat},
-    {"lstat",                   (void*)hooked_lstat,                (void**)&real_lstat},
-    {"readlink",                (void*)hooked_readlink,             (void**)&real_readlink},
-    {"fopen",                   (void*)hooked_fopen,                (void**)&real_fopen},
-    {"__system_property_get",   (void*)hooked_system_property_get,  (void**)&real_system_property_get},
-    {"open64",                  (void*)hooked_open,                 (void**)&real_open},
-    {"openat64",                (void*)hooked_openat,               (void**)&real_openat},
-    {"fopen64",                 (void*)hooked_fopen,                (void**)&real_fopen},
-    {"dlopen",                  (void*)hooked_dlopen,               (void**)&real_dlopen},
-    {"android_dlopen_ext",      (void*)hooked_android_dlopen_ext,   (void**)&real_android_dlopen_ext},
-    {"__loader_android_dlopen_ext", (void*)hooked_loader_android_dlopen_ext,
-                                    (void**)&real_loader_android_dlopen_ext},
-    {"dl_iterate_phdr",         (void*)hooked_dl_iterate_phdr,      (void**)&real_dl_iterate_phdr},
-    {"ptrace",                  (void*)hooked_ptrace,               (void**)&real_ptrace},
-    {"syscall",                 (void*)hooked_syscall,              (void**)&real_syscall},
-    {"fork",                    (void*)hooked_fork,                 (void**)&real_fork},
-    {"opendir",                 (void*)hooked_opendir,              (void**)&real_opendir},
-    {"mkdir",                   (void*)hooked_mkdir,                (void**)&real_mkdir},
-    {"mkdirat",                 (void*)hooked_mkdirat,              (void**)&real_mkdirat},
-    {"unlink",                  (void*)hooked_unlink,               (void**)&real_unlink},
-    {"unlinkat",                (void*)hooked_unlinkat,             (void**)&real_unlinkat},
-    {"rename",                  (void*)hooked_rename,               (void**)&real_rename},
-    {"mmap",                    (void*)hooked_mmap,                 (void**)&real_mmap},
-    {"mprotect",                (void*)hooked_mprotect,             (void**)&real_mprotect},
-    {"connect",                 (void*)hooked_connect,              (void**)&real_connect},
-    {"getaddrinfo",             (void*)hooked_getaddrinfo,          (void**)&real_getaddrinfo},
-};
-constexpr int g_hook_count = sizeof(g_hook_entries) / sizeof(g_hook_entries[0]);
-
-constexpr int kAppliedSymsCap = 192;
-
-struct GotPatchCtx {
-    const char* lib_name = nullptr;
-    const char* only_symbol = nullptr;
-    int applied_here = 0;
-    int applied_jmprel = 0;
-    int applied_rela_dyn = 0;
-    char* applied_syms = nullptr;
-    int applied_syms_n = 0;
-    int matched_hook = -1;
-};

@@ -51,6 +51,7 @@
 #include "install/install_api.h"
 #include "path/path_api.h"
 #include "procspoof/procspoof_api.h"
+#include "seccomp/seccomp_api.h"
 
 namespace mapsline = nextvm::mapsline;
 // 诊断白名单（由 core/common/src/main/resources/diag_channels.tsv 生成，勿手改）
@@ -570,7 +571,7 @@ extern "C" long nv_seccomp_svc(long nr, long a0, long a1, long a2,
 // Seccomp raw-syscall diagnostic: forward declaration (impl below).
 // Refreshed after every late-patch pass so libraries loaded by the
 // guest (e.g. a packer's .so) become attributable in the trap log.
-static void sc_refresh_modules();
+void sc_refresh_modules();
 
 /**
  * 白名单下发后，重评"因白名单尚未下发而跳过"的库（只对命中的库补 patch）。
@@ -1884,7 +1885,7 @@ void sc_handle(int sig, siginfo_t* info, void* uctx) {
 // Publish the armed bit only after installing the filter, so serialize the
 // whole sequence to prevent two USER_NOTIF listeners racing to install.
 
-static void sc_refresh_modules() {
+void sc_refresh_modules() {
 #if defined(__aarch64__)
     if (!g_sc_armed) return;
     g_sc_module_count = 0;

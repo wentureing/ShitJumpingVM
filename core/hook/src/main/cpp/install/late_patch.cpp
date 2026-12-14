@@ -3,6 +3,8 @@
 #include "../state/native_state.h"
 #include "../hooks/hooks_api.h"
 #include "../diag/diag_api.h"
+#include "../core/lib/lib_filter.h"
+#include "../seccomp/seccomp_api.h"
 #include "../log.h"
 
 #include <cstdio>
@@ -16,6 +18,17 @@
 #include <thread>
 #include <dlfcn.h>
 #include <link.h>
+
+struct JustLoadedCtx {
+    char base[256];
+    bool patched;
+};
+
+constexpr int kPatchQuietMs = 50;
+
+constexpr int kPatchMaxWaitMs = 300;
+
+
 
 void request_patch_pass() {
     g_patch_requests.fetch_add(1, std::memory_order_relaxed);
@@ -234,12 +247,3 @@ void start_patch_thread_once() {
     ns_write_diag_line("/data/user/0/com.nextvm.app/files/hook-syms.log",
                        "patch async thread started\n");
 }
-
-struct JustLoadedCtx {
-    char base[256];
-    bool patched;
-};
-
-constexpr int kPatchQuietMs = 50;
-
-constexpr int kPatchMaxWaitMs = 300;
