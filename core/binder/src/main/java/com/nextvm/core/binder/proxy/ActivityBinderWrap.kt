@@ -12,7 +12,6 @@ import com.nextvm.core.common.diagnostics.DiagOutput
 import com.nextvm.core.binder.proxy.launch.CrossPackageLaunchAction
 import com.nextvm.core.binder.proxy.launch.CrossPackageLaunchPolicy
 import com.nextvm.core.binder.proxy.packagemanager.PackageVisibilityPolicy
-import com.nextvm.core.binder.proxy.packagemanager.PackageVisibilityPolicy
 import com.nextvm.core.model.VirtualConstants
 import com.nextvm.core.model.VirtualIntentExtras
 import timber.log.Timber
