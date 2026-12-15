@@ -33,6 +33,10 @@ bool install_java_io_hooks(JNIEnv* env, bool translate) {
         {const_cast<char*>("unlink"),
          const_cast<char*>("(Ljava/lang/String;)V"),
          reinterpret_cast<void*>(hooked_java_linux_unlink)},
+        // 2026-12-15：File.delete() 走 Libcore.os.remove → Linux.remove（AOSP libcore 无 delete0）
+        {const_cast<char*>("remove"),
+         const_cast<char*>("(Ljava/lang/String;)V"),
+         reinterpret_cast<void*>(hooked_java_linux_remove)},
         {const_cast<char*>("rename"),
          const_cast<char*>("(Ljava/lang/String;Ljava/lang/String;)V"),
          reinterpret_cast<void*>(hooked_java_linux_rename)},
@@ -102,14 +106,12 @@ bool install_java_io_hooks(JNIEnv* env, bool translate) {
                 {const_cast<char*>("canonicalize0"),
                  const_cast<char*>("(Ljava/lang/String;Z)Ljava/lang/String;"),
                  reinterpret_cast<void*>(hooked_ufs_canonicalize0)},
-                // 2026-12-15 骨架（W41 实测缺口；内容见 ufs_hooks.cpp 的 TODO）
-                {const_cast<char*>("delete0"),
-                 const_cast<char*>("(Ljava/io/File;)Z"),
-                 reinterpret_cast<void*>(hooked_ufs_delete0)},
+                // 2026-12-15：对照 AOSP libcore UnixFileSystem.java —— 没有 delete0（File.delete 走
+                // Libcore.os.remove → Linux.remove）；磁盘用量 native 名是 getSpace0。
                 {const_cast<char*>("setPermission0"),
                  const_cast<char*>("(Ljava/io/File;IZZ)Z"),
                  reinterpret_cast<void*>(hooked_ufs_setPermission0)},
-                {const_cast<char*>("getSpace"),
+                {const_cast<char*>("getSpace0"),
                  const_cast<char*>("(Ljava/io/File;I)J"),
                  reinterpret_cast<void*>(hooked_ufs_getSpace)},
             };

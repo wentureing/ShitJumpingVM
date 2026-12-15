@@ -16,6 +16,7 @@ jobject hooked_java_linux_open(JNIEnv* env, jclass, jstring path, jint flags, ji
 jboolean hooked_java_linux_access(JNIEnv* env, jclass, jstring path, jint mode);
 void hooked_java_linux_mkdir(JNIEnv* env, jclass, jstring path, jint mode);
 void hooked_java_linux_unlink(JNIEnv* env, jclass, jstring path);
+void hooked_java_linux_remove(JNIEnv* env, jclass, jstring path);
 void hooked_java_linux_rename(JNIEnv* env, jclass, jstring oldPath, jstring newPath);
 jobject hooked_java_linux_fstat(JNIEnv* env, jclass, jobject jfd);
 jobject hooked_java_linux_stat(JNIEnv* env, jclass, jstring jpath);

@@ -136,6 +136,26 @@ void hooked_java_linux_unlink(JNIEnv* env, jclass, jstring path) {
     }
 }
 
+void hooked_java_linux_remove(JNIEnv* env, jclass, jstring path) {
+    if (path == nullptr) { java_io_throw_npe(env, "path == null"); return; }
+    std::string real;
+    bool translated = false;
+    java_io_resolve(env, path, &real, &translated);
+    if (real.empty()) return;
+    g_java_io_fs_total.fetch_add(1);
+    if (translated) g_java_io_fs_translated.fetch_add(1);
+    int r;
+    do {
+        r = ::remove(real.c_str());
+    } while (r == -1 && errno == EINTR);
+    if (r == -1) {
+        int err = errno;
+        g_java_io_fs_fail.fetch_add(1);
+        java_io_record("remove", real.c_str(), err, 0);
+        java_io_throw_errno(env, "remove", err, real.c_str());
+    }
+}
+
 void hooked_java_linux_rename(JNIEnv* env, jclass, jstring oldPath, jstring newPath) {
     if (oldPath == nullptr || newPath == nullptr) {
         java_io_throw_npe(env, "oldPath/newPath == null");
