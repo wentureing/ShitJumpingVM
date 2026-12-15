@@ -44,7 +44,7 @@ object PackageConfigStore {
                 cached = cfg
                 return cfg
             }
-            val mt = f.lastModified()
+            var mt = f.lastModified()
             if (cachedPath == f.absolutePath && cachedMtime == mt) {
                 cachedStamp = now
                 return cached
@@ -55,6 +55,19 @@ object PackageConfigStore {
                 readSet(j.optJSONArray("hiddenHostPackages")),
                 readSet(j.optJSONArray("hiddenVirtualPackages")),
             )
+            // 旧结构迁移（2026-12-15）：缺 hiddenHostPackages / hiddenVirtualPackages 时重写为新模板，
+            // 保留 visibleHostPackages；hostPackages 字段已迁到容器全局 packages-global.json。
+            if (!j.has("hiddenHostPackages") || !j.has("hiddenVirtualPackages")) {
+                try {
+                    val out = JSONObject()
+                        .put("visibleHostPackages", JSONArray(cfg.visibleHostPackages.toList()))
+                        .put("hiddenHostPackages", JSONArray())
+                        .put("hiddenVirtualPackages", JSONArray())
+                    f.writeText(out.toString(2))
+                    mt = f.lastModified()
+                } catch (_: Throwable) {
+                }
+            }
             cachedPath = f.absolutePath
             cachedMtime = mt
             cachedStamp = now
