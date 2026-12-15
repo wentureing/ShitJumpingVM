@@ -11,8 +11,10 @@ import android.content.pm.ProviderInfo
 import android.content.pm.ServiceInfo
 import com.nextvm.core.apk.ApkManifestExtractor
 import com.nextvm.core.binder.VirtualCallerResolver
+import com.nextvm.core.binder.proxy.packagemanager.GmsPackagePolicy
 import com.nextvm.core.binder.proxy.packagemanager.HostPackageQuery
 import com.nextvm.core.binder.proxy.packagemanager.PackageVisibilityPolicy
+import com.nextvm.core.binder.proxy.packagemanager.PmTracer
 import com.nextvm.core.model.GmsServiceRouter
 import com.nextvm.core.model.VirtualApp
 import com.nextvm.core.model.VirtualConstants
@@ -51,19 +53,9 @@ class PackageManagerProxy(
         @Suppress("UnusedPrivateProperty")
         // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
         private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
-
-        // PmTrace (v31): record-only tracing of every PM call a guest
-        // process makes — method, key arg, flags, and a result summary.
-        // Exists to find the synchronous PM query whose answer in the
-        // sandbox stalls the guest's init pipeline (splash hang).
-        private const val TRACE_MAX = 400
-        private val traceCount = java.util.concurrent.atomic.AtomicInteger(0)
-        private val WV_PACKAGES = setOf(
-            "com.google.android.webview",
-            "com.android.webview",
-            "com.google.android.gms"
-        )
     }
+
+    private val tracer = PmTracer()
 
     // Virtual app registry
     @Suppress("UnusedPrivateProperty")
@@ -73,13 +65,7 @@ class PackageManagerProxy(
     // Cached PackageInfo for virtual apps
     private val packageInfoCache = mutableMapOf<String, PackageInfo>()
 
-    // GMS service router — provides synthesized GMS PackageInfo
-    @Volatile
-    private var gmsRouter: GmsServiceRouter? = null
-
-    // Re-entrancy guard: prevents StackOverflow when synthesizeGmsPackageInfo calls
-    // context.packageManager.getPackageInfo() which loops back into this proxy.
-    private val gmsLookupInProgress = ThreadLocal<Boolean>()
+    private val gmsPolicy = GmsPackagePolicy()
 
     /**
      * Set the GMS service router. Enables returning synthesized
@@ -87,8 +73,7 @@ class PackageManagerProxy(
      * when guest apps query them via getPackageInfo().
      */
     fun setGmsRouter(router: GmsServiceRouter) {
-        gmsRouter = router
-        Timber.tag(TAG).i("GMS router connected to PackageManagerProxy")
+        gmsPolicy.attach(router)
     }
 
     fun registerApp(app: VirtualApp) {
@@ -130,13 +115,13 @@ class PackageManagerProxy(
         } catch (_: Exception) {
             false
         }
-        if (traced) tracePmCall(method.name, args, null, -1, null)
+        if (traced) tracer.enter(method.name, args)
         return try {
             val result = invokeDispatch(proxy, method, args)
-            if (traced) tracePmCall(method.name, args, result, 0, null)
+            if (traced) tracer.exit(method.name, args, result, null)
             result
         } catch (e: Exception) {
-            if (traced) tracePmCall(method.name, args, null, 0, e)
+            if (traced) tracer.exit(method.name, args, null, e)
             throw e
         }
     }
@@ -255,8 +240,10 @@ class PackageManagerProxy(
         // packages are still allowed because Android libraries commonly query
         // them directly, while user-installed host packages remain hidden.
         if (callerResolver.isGuestProcess() && packageName != null) {
-            if (isGmsPackage(packageName)) {
-                return getGmsPackageInfo(method, args, packageName)
+            if (gmsPolicy.isGmsPackage(packageName)) {
+                return gmsPolicy.packageInfoForGuest(packageName) {
+                    invokeOriginal(method, args) as? PackageInfo
+                }
             }
             val realInfo = invokeOriginal(method, args) as? PackageInfo
             // 2026-12-15：每 guest 的可见宿主包白名单（<guest files>/package-config.json，容器生成、可改）
@@ -277,27 +264,9 @@ class PackageManagerProxy(
         // Check GMS packages — pass through to real PM first (preserves caller's flags
         // like GET_SIGNING_CERTIFICATES needed by GoogleSignatureVerifier), fall back to
         // synthesis only when GMS isn't installed on the host device.
-        val router = gmsRouter
-        if (packageName != null && router != null && router.isGmsPackage(packageName)
-                && gmsLookupInProgress.get() != true) {
-            // Try real PM first — preserves caller's flags
-            try {
-                val realInfo = invokeOriginal(method, args)
-                if (realInfo != null) return realInfo
-            } catch (_: Exception) {}
-
-            // GMS not installed on host — synthesize
-            gmsLookupInProgress.set(true)
-            try {
-                val gmsInfo = router.synthesizeGmsPackageInfo(packageName)
-                if (gmsInfo != null) {
-                    Timber.tag(TAG).d("Returning synthesized GMS PackageInfo for $packageName (v=${gmsInfo.versionName})")
-                    return gmsInfo
-                }
-            } finally {
-                gmsLookupInProgress.set(false)
-            }
-        }
+        gmsPolicy.packageInfoForHost(packageName) {
+            invokeOriginal(method, args) as? PackageInfo
+        }?.let { return it }
 
         return invokeOriginal(method, args)
     }
@@ -314,13 +283,9 @@ class PackageManagerProxy(
         }
 
         // GMS packages — return applicationInfo from synthesized PackageInfo
-        val router = gmsRouter
-        if (packageName != null && router != null && router.isGmsPackage(packageName)) {
-            val gmsInfo = router.synthesizeGmsPackageInfo(packageName)
-            if (gmsInfo?.applicationInfo != null) {
-                Timber.tag(TAG).d("Returning synthesized GMS ApplicationInfo for $packageName")
-                return gmsInfo.applicationInfo
-            }
+        gmsPolicy.applicationInfo(packageName)?.let {
+            Timber.tag(TAG).d("Returning synthesized GMS ApplicationInfo for $packageName")
+            return it
         }
 
         if (callerResolver.isGuestProcess() && packageName != null) {
@@ -411,37 +376,6 @@ class PackageManagerProxy(
             return wrapListReturnValue(method.returnType, applications)
         }
         return invokeOriginal(method, args)
-    }
-
-    private fun isGmsPackage(packageName: String): Boolean {
-        return gmsRouter?.isGmsPackage(packageName) == true
-    }
-
-    private fun getGmsPackageInfo(
-        method: Method,
-        args: Array<out Any>,
-        packageName: String
-    ): Any? {
-        val router = gmsRouter ?: return null
-        if (gmsLookupInProgress.get() == true) return null
-
-        try {
-            val realInfo = invokeOriginal(method, args)
-            if (realInfo != null) return realInfo
-        } catch (_: Exception) {
-            // Fall through to the synthesized GMS record.
-        }
-
-        gmsLookupInProgress.set(true)
-        return try {
-            router.synthesizeGmsPackageInfo(packageName)?.also {
-                Timber.tag(TAG).d(
-                    "Returning synthesized GMS PackageInfo for $packageName (v=${it.versionName})"
-                )
-            }
-        } finally {
-            gmsLookupInProgress.set(false)
-        }
     }
 
     private fun isSystemPackage(packageName: String): Boolean {
@@ -726,90 +660,6 @@ class PackageManagerProxy(
                 val synthApk = VirtualConstants.syntheticApkPath(app.packageName)
                 sourceDir = synthApk
                 publicSourceDir = synthApk
-            }
-        }
-    }
-
-    // ==================== PmTrace (v31) ====================
-
-    private fun tracePmCall(
-        methodName: String,
-        args: Array<out Any>?,
-        result: Any?,
-        phase: Int,
-        error: Exception?
-    ) {
-        try {
-            val n = traceCount.incrementAndGet()
-            if (n > TRACE_MAX) return
-            val sb = StringBuilder()
-            // WV> marks queries about WebView/GMS packages — the prime
-            // suspects for a silently-missing init dependency.
-            val pkgArg = args?.firstOrNull { it is String } as? String
-                ?: (args?.firstOrNull { it is ComponentName } as? ComponentName)?.packageName
-            if (pkgArg != null && pkgArg in WV_PACKAGES || methodName.contains("WebView")) {
-                sb.append("WV> ")
-            }
-            sb.append(if (phase < 0) ">> " else "<< ").append(methodName)
-            if (args != null) {
-                for (a in args) {
-                    when (a) {
-                        is String -> sb.append(" str=").append(a)
-                        is ComponentName -> sb.append(" cmp=")
-                            .append(a.flattenToShortString())
-                        is Intent -> sb.append(" intent{cmp=")
-                            .append(a.component?.flattenToShortString())
-                            .append(" act=").append(a.action)
-                            .append(" pkg=").append(a.`package`).append('}')
-                        else -> { /* binder/other objects: skip */ }
-                    }
-                }
-                if (phase < 0) {
-                    val flags = extractFlags(args, 1)
-                    if (flags != 0) sb.append(" flags=0x").append(flags.toString(16))
-                }
-            }
-            if (phase >= 0) {
-                sb.append(" -> ")
-                if (error != null) {
-                    sb.append('!').append(error.javaClass.simpleName)
-                        .append(": ").append(error.message)
-                } else {
-                    sb.append(summarizePmResult(result))
-                }
-            }
-            Timber.tag("PmTrace").i(sb.toString())
-        } catch (_: Exception) {
-            // Tracing must never break the proxied call.
-        }
-    }
-
-    private fun summarizePmResult(result: Any?): String {
-        return when (result) {
-            null -> "null"
-            is Int -> "int=$result"
-            is Long -> "long=$result"
-            is Boolean -> "bool=$result"
-            is String -> "str(len=${result.length})"
-            is ComponentName -> "cmp=" + result.flattenToShortString()
-            is PackageInfo -> "PackageInfo(${result.packageName})"
-            is ApplicationInfo -> "ApplicationInfo(${result.packageName})"
-            is ActivityInfo -> "ActivityInfo(${result.packageName}/${result.name})"
-            is List<*> -> "List[${result.size}]"
-            is Array<*> -> "Array[${result.size}]"
-            else -> {
-                if (result.javaClass.name == "android.content.pm.ParceledListSlice") {
-                    try {
-                        val list = result.javaClass
-                            .getMethod("getList")
-                            .invoke(result) as? List<*>
-                        "ParceledListSlice[${list?.size}]"
-                    } catch (_: Exception) {
-                        result.javaClass.simpleName
-                    }
-                } else {
-                    result.javaClass.simpleName
-                }
             }
         }
     }
