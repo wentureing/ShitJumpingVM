@@ -32,7 +32,7 @@ jboolean hooked_ufs_setLastModifiedTime0(JNIEnv* env, jclass, jobject file, jlon
 jboolean hooked_ufs_setReadOnly0(JNIEnv* env, jclass, jobject file);
 // 2026-12-15 骨架（W41 实测缺口）：delete0 / setPermission0 / getSpace
 jboolean hooked_ufs_delete0(JNIEnv* env, jclass, jobject file);
-jboolean hooked_ufs_setPermission0(JNIEnv* env, jclass, jobject file, jint mode, jboolean ownerOnly);
+jboolean hooked_ufs_setPermission0(JNIEnv* env, jclass, jobject file, jint mode, jboolean ownerOnly, jboolean override);
 jlong hooked_ufs_getSpace(JNIEnv* env, jclass, jobject file, jint kind);
 
 jclass find_class_via_forname(JNIEnv* env, const char* slashName);

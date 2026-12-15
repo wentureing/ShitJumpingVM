@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 
 jstring ufs_get_path(JNIEnv* env, jobject file) {
     if (file == nullptr) return nullptr;
@@ -357,28 +358,73 @@ jboolean hooked_ufs_setReadOnly0(JNIEnv* env, jclass, jobject file) {
     return JNI_TRUE;
 }
 
-// ===== 2026-12-15 骨架：W41 实测缺失的 3 个 UnixFileSystem native 方法（内容用 //TODO 占位） =====
+// ===== 2026-12-15：W41 实测缺失的 3 个 UnixFileSystem native 方法（骨架已填内容） =====
 
-// TODO(javaio): delete0 —— ufs_get_path → java_io_resolve → 翻译后 unlink()；AOSP 返回 boolean、不抛异常
 jboolean hooked_ufs_delete0(JNIEnv* env, jclass, jobject file) {
-    (void)env;
-    (void)file;
-    return JNI_FALSE;
+    jstring jpath = ufs_get_path(env, file);
+    if (jpath == nullptr) return JNI_FALSE;
+    std::string real;
+    bool translated = false;
+    java_io_resolve(env, jpath, &real, &translated);
+    env->DeleteLocalRef(jpath);
+    if (real.empty()) return JNI_FALSE;
+
+    g_java_io_fs_total.fetch_add(1);
+    if (translated) g_java_io_fs_translated.fetch_add(1);
+
+    int r = (real_unlink != nullptr) ? real_unlink(real.c_str()) : ::unlink(real.c_str());
+    if (r != 0) {
+        g_java_io_fs_fail.fetch_add(1);
+        java_io_record("delete0", real.c_str(), errno, 0);
+        return JNI_FALSE;
+    }
+    if (translated) java_io_record("delete0", real.c_str(), 0, 0);
+    return JNI_TRUE;
 }
 
-// TODO(javaio): setPermission0 —— 翻译后 chmod(mode & 07777)；ownerOnly 语义按 AOSP（仅属主位）
-jboolean hooked_ufs_setPermission0(JNIEnv* env, jclass, jobject file, jint mode, jboolean ownerOnly) {
-    (void)env;
-    (void)file;
-    (void)mode;
-    (void)ownerOnly;
-    return JNI_FALSE;
+jboolean hooked_ufs_setPermission0(JNIEnv* env, jclass, jobject file, jint mode,
+                                   jboolean /*ownerOnly*/, jboolean /*override*/) {
+    jstring jpath = ufs_get_path(env, file);
+    if (jpath == nullptr) return JNI_FALSE;
+    std::string real;
+    bool translated = false;
+    java_io_resolve(env, jpath, &real, &translated);
+    env->DeleteLocalRef(jpath);
+    if (real.empty()) return JNI_FALSE;
+
+    g_java_io_fs_total.fetch_add(1);
+    if (translated) g_java_io_fs_translated.fetch_add(1);
+
+    if (::chmod(real.c_str(), static_cast<mode_t>(mode & 07777)) != 0) {
+        g_java_io_fs_fail.fetch_add(1);
+        java_io_record("setPermission0", real.c_str(), errno, 0);
+        return JNI_FALSE;
+    }
+    if (translated) java_io_record("setPermission0", real.c_str(), 0, 0);
+    return JNI_TRUE;
 }
 
-// TODO(javaio): getSpace —— 翻译后 statvfs；kind=0 total / 1 free / 2 available；失败返回 0（AOSP 语义）
 jlong hooked_ufs_getSpace(JNIEnv* env, jclass, jobject file, jint kind) {
-    (void)env;
-    (void)file;
-    (void)kind;
-    return 0;
+    jstring jpath = ufs_get_path(env, file);
+    if (jpath == nullptr) return 0;
+    std::string real;
+    bool translated = false;
+    java_io_resolve(env, jpath, &real, &translated);
+    env->DeleteLocalRef(jpath);
+    if (real.empty()) return 0;
+
+    g_java_io_fs_total.fetch_add(1);
+    if (translated) g_java_io_fs_translated.fetch_add(1);
+
+    struct statvfs st;
+    if (::statvfs(real.c_str(), &st) != 0) {
+        g_java_io_fs_fail.fetch_add(1);
+        java_io_record("getSpace", real.c_str(), errno, 0);
+        return 0;
+    }
+    unsigned long long blocks = 0;
+    if (kind == 0) blocks = st.f_blocks;
+    else if (kind == 1) blocks = st.f_bfree;
+    else blocks = st.f_bavail;
+    return static_cast<jlong>(blocks * static_cast<unsigned long long>(st.f_frsize));
 }
