@@ -82,8 +82,15 @@ Decision resolve(const std::string& path,
         }
     }
 
-    // 4) 规则最长前缀 → MAP（TODO：本批未接，先返回 PASS）
-    (void)rules;
+    // 4) 规则最长前缀 → MAP（纯 path_rules 实现；等价族 alias 仍由调用方/后续批次接）
+    const std::string mapped = redirect_path(rules, p);
+    if (!mapped.empty()) {
+        d.action = Action::MAP;
+        d.path = mapped;
+        d.reason = "rule";
+        return d;
+    }
+
     d.action = Action::PASS;
     d.reason = "unmapped";
     return d;

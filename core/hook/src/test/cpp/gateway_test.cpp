@@ -49,6 +49,14 @@ int main() {
                "vsandbox terminal passes");
     }
 
+    // ---- 2.5) 规则命中 → MAP ----
+    {
+        Decision d = resolve("/data/user/0/com.sandbox.probe/files/x.html", rules, hidden, terminals);
+        expect(d.action == Action::MAP && d.path == "/sandbox/files/x.html" &&
+                   std::string(d.reason) == "rule",
+               "rule maps into sandbox");
+    }
+
     // ---- 3) hidden 子树 → DENY, ENOENT ----
     {
         Decision d = resolve("/data/user/0/com.nextvm.app", rules, hidden, terminals);
