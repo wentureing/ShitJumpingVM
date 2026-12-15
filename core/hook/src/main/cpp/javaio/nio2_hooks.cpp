@@ -5,6 +5,11 @@
 // 特点：全部走 long pathAddress（NativeBuffer 里的 C 字符串地址），不是 jstring；
 //       输出参数是 Java 对象（UnixFileAttributes / UnixFileStoreAttributes）。
 // TODO(2026-12-15)：接入前先确认 NativeBuffer 地址读取方式（(*char)address）与错误契约（UnixException）。
+//
+// 路线约定（2026-12-15 讨论）：NIO2 **优先考虑 Java 入口层 hook**（Path.of / Paths.get /
+// FileChannel.open / FileSystemProvider —— 社区 StorageRedirect 的做法），而不是本文件的
+// UnixNativeDispatcher native 层（long pathAddress + UnixFileAttributes 出参，成本高面大）。
+// 本骨架仅作 native 路线的最小备份，未接入 install.cpp。
 #include "javaio_api.h"
 #include "../state/native_state.h"
 #include "../log.h"
