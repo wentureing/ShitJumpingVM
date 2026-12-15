@@ -2102,7 +2102,7 @@ internal class WindowManagerProxyHandler(
         val isVirtual = manager.isVirtualCallOrArgs(callingPid, args)
 
         return try {
-            when (method.name) {
+            val result = when (method.name) {
                 "addView" -> handleAddView(method, args, isVirtual)
                 "removeView" -> invokeOriginalOf(original, method, args)
                 "updateViewLayout" -> invokeOriginalOf(original, method, args)
@@ -2111,10 +2111,29 @@ internal class WindowManagerProxyHandler(
                 "hasNavigationBar" -> invokeOriginalOf(original, method, args)
                 else -> invokeOriginalOf(original, method, args)
             }
+            // 2026-12-15：窗口服务代理返回值日志（只用 Timber = debug 才落 debug-trace；
+            // 用于对照 deepseek 启动时的窗口返回值，release 下 isDebugBuild 短路）。
+            if (com.nextvm.core.common.DebugFlags.isDebugBuild()) {
+                Timber.tag(TAG).d(
+                    "wm %s virtual=%s -> %s",
+                    method.name, isVirtual, briefWindowResult(result)
+                )
+            }
+            result
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Error in ${method.name}")
             try { invokeOriginalOf(original, method, args) } catch (_: Exception) { null }
         }
+    }
+
+    /** 把返回值压成单行摘要（null / 点对象取尺寸 / 其它用类名，避免字符串过长与副作用） */
+    private fun briefWindowResult(r: Any?): String = when (r) {
+        null -> "null"
+        is android.graphics.Point -> "Point(${r.x},${r.y})"
+        is android.graphics.Rect -> "Rect(${r.left},${r.top},${r.right},${r.bottom})"
+        is android.view.WindowManager.LayoutParams -> "LP(type=${r.type},w=${r.width},h=${r.height})"
+        is Boolean, is Number, is String -> r.toString()
+        else -> r.javaClass.simpleName
     }
 
     private fun handleAddView(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
