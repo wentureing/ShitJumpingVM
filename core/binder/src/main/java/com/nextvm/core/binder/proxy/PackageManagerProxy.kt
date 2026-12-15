@@ -11,6 +11,8 @@ import android.content.pm.ProviderInfo
 import android.content.pm.ServiceInfo
 import com.nextvm.core.apk.ApkManifestExtractor
 import com.nextvm.core.binder.VirtualCallerResolver
+import com.nextvm.core.binder.proxy.packagemanager.HostPackageQuery
+import com.nextvm.core.binder.proxy.packagemanager.PackageVisibilityPolicy
 import com.nextvm.core.model.GmsServiceRouter
 import com.nextvm.core.model.VirtualApp
 import com.nextvm.core.model.VirtualConstants
@@ -37,8 +39,15 @@ class PackageManagerProxy(
     private val callerResolver: VirtualCallerResolver
 ) : InvocationHandler {
 
+    init {
+        activeInstance = this
+        HostPackageQuery.attach(original)
+    }
+
     companion object {
         private const val TAG = "PMProxy"
+
+        @Volatile var activeInstance: PackageManagerProxy? = null
         @Suppress("UnusedPrivateProperty")
         // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
         private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
@@ -88,6 +97,12 @@ class PackageManagerProxy(
         // maintain a second PackageInfo registry here.
         Timber.tag(TAG).d("Binder registration observed for ${app.packageName}")
     }
+
+    /** 当前进程是否为 guest 进程（供 ActivityBinderWrap 的跨包启动门判定）。 */
+    fun isGuestCaller(): Boolean = callerResolver.isGuestProcess()
+
+    /** 当前进程对应 guest 的 instanceId（非 guest 进程返回 null）。 */
+    fun currentGuestInstanceId(): String? = callerResolver.currentInstanceId()
 
     fun unregisterApp(packageName: String) {
         Timber.tag(TAG).d("Binder unregistration observed for $packageName")
@@ -245,8 +260,9 @@ class PackageManagerProxy(
             }
             val realInfo = invokeOriginal(method, args) as? PackageInfo
             // 2026-12-15：每 guest 的可见宿主包白名单（<guest files>/package-config.json，容器生成、可改）
-            val inWhitelist = com.nextvm.core.binder.proxy.packagemanager.PackageVisibilityPolicy
-                .shouldExposeHostPackage(context, callerResolver.currentInstanceId(), packageName, false)
+            val hostSystem = realInfo?.applicationInfo?.flags?.and(ApplicationInfo.FLAG_SYSTEM) != 0
+            val inWhitelist = PackageVisibilityPolicy
+                .shouldExposeHostPackage(context, callerResolver.currentInstanceId(), packageName, hostSystem)
             return if (realInfo?.applicationInfo?.flags?.and(ApplicationInfo.FLAG_SYSTEM) != 0 ||
                 packageName == context.packageName ||
                 inWhitelist

@@ -1,6 +1,5 @@
 package com.nextvm.core.binder.proxy.packagemanager
 
-import android.app.AppGlobals
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
@@ -38,8 +37,7 @@ object PackageConfigStore {
                 dir.mkdirs()
                 // 容器侧用能取得的信息初始化：hostPackages = 宿主真实 PM 的包名快照（绕开代理）
                 val pkgs: List<String> = try {
-                    AppGlobals.getInitialApplication()?.packageManager
-                        ?.getInstalledApplications(0)?.map { it.packageName }?.sorted() ?: emptyList()
+                    HostPackageQuery.installedApplicationPackages()
                 } catch (_: Throwable) {
                     emptyList()
                 }

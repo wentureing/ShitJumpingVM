@@ -1,6 +1,5 @@
 package com.nextvm.core.binder.proxy.packagemanager
 
-import android.app.AppGlobals
 import android.content.Context
 import android.content.pm.ApplicationInfo
 
@@ -25,14 +24,9 @@ object PackageVisibilityPolicy {
         return PackageConfigStore.load(context, instanceId).visibleHostPackages.contains(packageName)
     }
 
-    /** 宿主上是否为「用户安装包（非系统）」——供跨包启动门判定；绕开代理，用宿主真实 PM。 */
+    /** 宿主上是否为「用户安装包（非系统）」——供跨包启动门判定；用宿主真实 PM（HostPackageQuery）。 */
     fun isHostUserInstalledPackage(packageName: String): Boolean {
-        return try {
-            val pm = AppGlobals.getInitialApplication()?.packageManager ?: return false
-            val ai = pm.getApplicationInfo(packageName, 0)
-            (ai.flags and ApplicationInfo.FLAG_SYSTEM) == 0
-        } catch (_: Throwable) {
-            false
-        }
+        val ai = HostPackageQuery.applicationInfo(packageName) ?: return false
+        return (ai.flags and ApplicationInfo.FLAG_SYSTEM) == 0
     }
 }
