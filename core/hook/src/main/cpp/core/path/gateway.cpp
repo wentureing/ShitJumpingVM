@@ -38,23 +38,54 @@ std::string normalize_lexical(const std::string& path) {
     return out;
 }
 
+namespace {
+
+bool is_same_or_child(const std::string& p, const std::string& root) {
+    if (root.empty()) return false;
+    std::string r = root;
+    while (!r.empty() && r.back() == '/') r.pop_back();
+    if (r.empty()) return false;
+    if (p == r) return true;
+    if (p.size() <= r.size()) return false;
+    return p.compare(0, r.size(), r) == 0 && p[r.size()] == '/';
+}
+
+}  // namespace
+
 Decision resolve(const std::string& path,
                  const RuleTable& rules,
                  const HiddenSet& hidden,
                  const std::vector<std::string>& terminal_roots) {
-    (void)rules;
-    (void)hidden;
-    (void)terminal_roots;
-    // TODO(2026-12-15)：按设计文档 §六 6.3 逐步填充：
-    //   1) p = normalize_lexical(path)
-    //   2) 命中 terminal_roots → PASS
-    //   3) 命中 hidden（子树/前缀）→ DENY, err=2(ENOENT), reason="hidden"
-    //   4) redirect_path(rules, p) → 非空则 MAP
-    //   5) MAP 后仍在沙箱根内（调用方传 terminal_roots 判断）→ 否则 DENY, err=2
     Decision d;
+    // 1) 词法规范化（折叠 . / ..）
+    const std::string p = normalize_lexical(path);
+    d.path = p;
+
+    // 2) terminal 根：命中即 PASS（幂等出口，永不再翻译）
+    for (const auto& t : terminal_roots) {
+        if (is_same_or_child(p, t)) {
+            d.action = Action::PASS;
+            d.reason = "terminal";
+            return d;
+        }
+    }
+
+    // 3) hidden：**子树**（前缀+边界，不再 exact）→ DENY
+    //    errno 口径（用户 2026-12-15：以 AOSP 为准）：容器/宿主路径在真机上本来不存在 → ENOENT(2)。
+    //    其它“存在但无权限”的场景应给 EACCES，不在此统一。
+    for (const auto& h : hidden) {
+        if (is_same_or_child(p, h)) {
+            d.action = Action::DENY;
+            d.err = 2;  // ENOENT
+            d.reason = "hidden";
+            return d;
+        }
+    }
+
+    // 4) 规则最长前缀 → MAP（TODO：本批未接，先返回 PASS）
+    (void)rules;
     d.action = Action::PASS;
-    d.path = normalize_lexical(path);
-    d.reason = "skeleton";
+    d.reason = "unmapped";
     return d;
 }
 
