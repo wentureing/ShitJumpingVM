@@ -12,6 +12,7 @@ set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 add_library(nextvm-native SHARED
     native-hook.cpp
     core/path/path_rules.cpp
+    core/path/gateway.cpp
     core/path/path_pattern.cpp
     core/path/path_spoof.cpp
     core/lib/lib_filter.cpp
