@@ -102,6 +102,16 @@ bool install_java_io_hooks(JNIEnv* env, bool translate) {
                 {const_cast<char*>("canonicalize0"),
                  const_cast<char*>("(Ljava/lang/String;Z)Ljava/lang/String;"),
                  reinterpret_cast<void*>(hooked_ufs_canonicalize0)},
+                // 2026-12-15 骨架（W41 实测缺口；内容见 ufs_hooks.cpp 的 TODO）
+                {const_cast<char*>("delete0"),
+                 const_cast<char*>("(Ljava/io/File;)Z"),
+                 reinterpret_cast<void*>(hooked_ufs_delete0)},
+                {const_cast<char*>("setPermission0"),
+                 const_cast<char*>("(Ljava/io/File;IZZ)Z"),
+                 reinterpret_cast<void*>(hooked_ufs_setPermission0)},
+                {const_cast<char*>("getSpace"),
+                 const_cast<char*>("(Ljava/io/File;I)J"),
+                 reinterpret_cast<void*>(hooked_ufs_getSpace)},
             };
             const int n = static_cast<int>(sizeof(ufsMethods) / sizeof(ufsMethods[0]));
             for (int i = 0; i < n; ++i) {

@@ -356,3 +356,29 @@ jboolean hooked_ufs_setReadOnly0(JNIEnv* env, jclass, jobject file) {
     if (translated) java_io_record("setReadOnly0", real.c_str(), 0, 0);
     return JNI_TRUE;
 }
+
+// ===== 2026-12-15 骨架：W41 实测缺失的 3 个 UnixFileSystem native 方法（内容用 //TODO 占位） =====
+
+// TODO(javaio): delete0 —— ufs_get_path → java_io_resolve → 翻译后 unlink()；AOSP 返回 boolean、不抛异常
+jboolean hooked_ufs_delete0(JNIEnv* env, jclass, jobject file) {
+    (void)env;
+    (void)file;
+    return JNI_FALSE;
+}
+
+// TODO(javaio): setPermission0 —— 翻译后 chmod(mode & 07777)；ownerOnly 语义按 AOSP（仅属主位）
+jboolean hooked_ufs_setPermission0(JNIEnv* env, jclass, jobject file, jint mode, jboolean ownerOnly) {
+    (void)env;
+    (void)file;
+    (void)mode;
+    (void)ownerOnly;
+    return JNI_FALSE;
+}
+
+// TODO(javaio): getSpace —— 翻译后 statvfs；kind=0 total / 1 free / 2 available；失败返回 0（AOSP 语义）
+jlong hooked_ufs_getSpace(JNIEnv* env, jclass, jobject file, jint kind) {
+    (void)env;
+    (void)file;
+    (void)kind;
+    return 0;
+}
