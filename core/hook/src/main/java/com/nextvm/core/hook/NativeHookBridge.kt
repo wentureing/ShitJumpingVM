@@ -449,7 +449,7 @@ class NativeHookBridge @Inject constructor() {
     fun setupLibAllow(
         pkgAllow: Collection<String> = flagList("pkgAllow", LibAllowDefaults.PKG_ALLOW),
         libAllow: Collection<String> = flagList("libAllow", LibAllowDefaults.LIB_ALLOW),
-        symAllow: Collection<String> = LibAllowDefaults.SYM_ALLOW,
+        symAllow: Collection<String> = flagList("symAllow", LibAllowDefaults.SYM_ALLOW),
         loadMonitor: Collection<Pair<String, String>> = LibAllowDefaults.LOAD_MONITOR,
     ) {
         nativeSetLibAllow(
