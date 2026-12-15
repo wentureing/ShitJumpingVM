@@ -20,28 +20,38 @@ bool parse(const char* line, Parsed* out) {
 
     int k = 0;
     unsigned long start = 0;
+    int start_digits = 0;
     while (line[k] != '\0' && line[k] != '-') {
-        unsigned d = hex_d(line[k++]);
-        if (d > 15) break;
+        unsigned d = hex_d(line[k]);
+        if (d > 15) return false;
         start = (start << 4) | d;
+        start_digits++;
+        k++;
     }
+    if (start_digits == 0 || line[k] != '-') return false;  // 2026-12-15：非法行必须拒绝（maps_line_test bad line）
+    k++;
 
     unsigned long end = 0;
-    if (line[k] == '-') {
+    int end_digits = 0;
+    while (line[k] != '\0' && line[k] != ' ') {
+        unsigned d = hex_d(line[k]);
+        if (d > 15) return false;
+        end = (end << 4) | d;
+        end_digits++;
         k++;
-        while (line[k] != '\0' && line[k] != ' ') {
-            unsigned d = hex_d(line[k++]);
-            if (d > 15) break;
-            end = (end << 4) | d;
-        }
     }
+    if (end_digits == 0 || line[k] != ' ') return false;
+    k++;
 
-    if (line[k] == ' ') k++;
     char perms[5] = {0, 0, 0, 0, 0};
-    int pi = 0;
-    while (pi < 4 && line[k] != '\0' && line[k] != ' ') perms[pi++] = line[k++];
-    perms[pi] = '\0';
-    if (pi != 4) return false;
+    for (int i = 0; i < 4; i++) {
+        char c = line[k];
+        if (c == '\0' || c == ' ') return false;
+        if (c != 'r' && c != 'w' && c != 'x' && c != 'p' && c != 's' && c != '-') return false;
+        perms[i] = c;
+        k++;
+    }
+    if (line[k] != ' ' && line[k] != '\0') return false;
 
     // 跳过 offset / dev / inode 三个字段；剩余是 pathname（可能为空）
     int fields = 0;
