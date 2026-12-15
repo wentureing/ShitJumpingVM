@@ -54,3 +54,11 @@ int java_io_get_fd(JNIEnv* env, jobject jfd);
 bool is_container_diag_path(const std::string& p);
 
 #endif  // NEXTVM_JAVAIO_API_H
+
+// 2026-12-15 NIO2 骨架（未接入 / 不注册）：见 nio2_hooks.cpp
+jint hooked_nio2_open0(JNIEnv* env, jclass, jlong pathAddress, jint flags, jint mode);
+jint hooked_nio2_stat1(JNIEnv* env, jclass, jlong pathAddress);
+void hooked_nio2_lstat0(JNIEnv* env, jclass, jlong pathAddress, jobject attrs);
+void hooked_nio2_mkdir0(JNIEnv* env, jclass, jlong pathAddress, jint mode);
+void hooked_nio2_unlink0(JNIEnv* env, jclass, jlong pathAddress);
+jbyteArray hooked_nio2_readlink0(JNIEnv* env, jclass, jlong pathAddress);

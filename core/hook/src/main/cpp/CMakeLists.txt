@@ -57,6 +57,7 @@ add_library(nextvm-native SHARED
     javaio/linux_hooks.cpp
     javaio/ufs_hooks.cpp
     javaio/install.cpp
+    javaio/nio2_hooks.cpp
     diag/prop_trace.cpp
     diag/libc_trace.cpp
     diag/observe.cpp
