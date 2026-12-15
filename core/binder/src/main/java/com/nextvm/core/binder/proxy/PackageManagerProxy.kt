@@ -243,9 +243,11 @@ class PackageManagerProxy(
 
         if (callerResolver.isGuestProcess() && packageName != null) {
             val realInfo = invokeOriginal(method, args) as? ApplicationInfo
-            return if (realInfo?.flags?.and(ApplicationInfo.FLAG_SYSTEM) != 0 ||
-                packageName == context.packageName
-            ) {
+            val hostSystem = realInfo?.flags?.and(ApplicationInfo.FLAG_SYSTEM) != 0
+            val visible = PackageVisibilityPolicy.shouldExposeHostPackage(
+                context, callerResolver.currentInstanceId(), packageName, hostSystem
+            )
+            return if (visible) {
                 realInfo
             } else {
                 Timber.tag(TAG).d("Hiding host ApplicationInfo from Guest: $packageName")
@@ -283,7 +285,12 @@ class PackageManagerProxy(
         if (callerResolver.isGuestProcess() && component != null &&
             !isSystemPackage(component.packageName) && component.packageName != context.packageName
         ) {
-            return null
+            if (!PackageVisibilityPolicy.shouldExposeHostPackage(
+                    context, callerResolver.currentInstanceId(), component.packageName, false
+                )
+            ) {
+                return null
+            }
         }
         return invokeOriginal(method, args)
     }
@@ -291,7 +298,10 @@ class PackageManagerProxy(
     private fun handleResolveIntent(method: Method, args: Array<out Any>?): Any? {
         val intent = args?.firstOrNull { it is Intent } as? Intent
         if (callerResolver.isGuestProcess()) {
-            return intent?.let { virtualPm.resolveActivity(it) }
+            val virtual = intent?.let { virtualPm.resolveActivity(it) }
+            if (virtual != null || intent == null) return virtual
+            if (isWhitelistedHostTarget(intent)) return invokeOriginal(method, args)
+            return virtual
         }
         return invokeOriginal(method, args)
     }
@@ -299,6 +309,11 @@ class PackageManagerProxy(
     private fun handleQueryIntentActivities(method: Method, args: Array<out Any>?): Any? {
         val intent = args?.firstOrNull { it is Intent } as? Intent
         if (callerResolver.isGuestProcess()) {
+            if (intent != null && isWhitelistedHostTarget(intent) &&
+                virtualPm.queryIntentActivities(intent).isEmpty()
+            ) {
+                return invokeOriginal(method, args)
+            }
             val results = intent?.let { virtualPm.queryIntentActivities(it) } ?: emptyList()
             Timber.tag(TAG).d(
                 "Guest queryIntentActivities(${intent?.action}, ${intent?.component}) -> " +
@@ -307,6 +322,16 @@ class PackageManagerProxy(
             return wrapListReturnValue(method.returnType, results)
         }
         return invokeOriginal(method, args)
+    }
+
+    /** 显式指向「白名单内宿主包」的 intent（非虚拟包、非系统包）→ 允许走真实 AMS。 */
+    private fun isWhitelistedHostTarget(intent: Intent): Boolean {
+        val pkg = intent.component?.packageName ?: intent.`package` ?: return false
+        if (virtualPm.isVirtualPackage(pkg)) return false
+        if (isSystemPackage(pkg) || pkg == context.packageName) return false
+        return PackageVisibilityPolicy.shouldExposeHostPackage(
+            context, callerResolver.currentInstanceId(), pkg, false
+        )
     }
 
     private fun handleGetInstalledPackages(method: Method, args: Array<out Any>?): Any? {
