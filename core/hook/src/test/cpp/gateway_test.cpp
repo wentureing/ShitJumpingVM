@@ -66,7 +66,7 @@ int main() {
     }
     {
         // 规范化后可识别逃逸（../ 折叠后落在 hidden 里）
-        Decision d = resolve("/data/user/0/com.sandbox.probe/../../com.nextvm.app/files", rules,
+        Decision d = resolve("/data/user/0/com.sandbox.probe/../com.nextvm.app/files", rules,
                              hidden, terminals);
         expect(d.action == Action::DENY && d.err == 2, "normalized escape into hidden denied");
     }

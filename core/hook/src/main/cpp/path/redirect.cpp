@@ -4,6 +4,8 @@
 #include "../core/path/diag_path.h"
 #include "../core/path/path_spoof.h"
 #include "../core/path/path_rules.h"
+#include "../core/path/gateway.h"
+#include <vector>
 #include "../core/diag/diag_channels.inc"
 #include "../log.h"
 
@@ -41,8 +43,14 @@ nextvm::diag::DiagPathKind classify_diag_path(const char* path) {
 }
 
 bool is_path_hidden(const char* path) {
-    if (path == nullptr) return false;
-    return nextvm::path::is_path_hidden(g_hidden_paths, std::string(path));
+    if (path == nullptr || path[0] == '\0') return false;
+    // 2026-12-15：改走 PathGateway（规范化 + hidden **子树**判定，取代旧 exact 集合）。
+    static const nextvm::path::RuleTable kNoRules;
+    static const std::vector<std::string> kNoTerminals;
+    const nextvm::path::Decision d =
+        nextvm::path::resolve(std::string(path), kNoRules, g_hidden_paths, kNoTerminals);
+    return d.action == nextvm::path::Action::DENY && d.reason != nullptr &&
+           std::string(d.reason) == "hidden";
 }
 
 std::string redirect_path(const char* path) {
