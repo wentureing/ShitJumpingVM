@@ -4,20 +4,15 @@ import android.content.Context
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageInfo
-import android.content.pm.PackageManager
 import android.content.pm.ApplicationInfo
-import android.content.pm.ActivityInfo
-import android.content.pm.ProviderInfo
-import android.content.pm.ServiceInfo
-import com.nextvm.core.apk.ApkManifestExtractor
 import com.nextvm.core.binder.VirtualCallerResolver
 import com.nextvm.core.binder.proxy.packagemanager.GmsPackagePolicy
 import com.nextvm.core.binder.proxy.packagemanager.HostPackageQuery
+import com.nextvm.core.binder.proxy.packagemanager.PackageInfoFactory
 import com.nextvm.core.binder.proxy.packagemanager.PackageVisibilityPolicy
 import com.nextvm.core.binder.proxy.packagemanager.PmTracer
 import com.nextvm.core.model.GmsServiceRouter
 import com.nextvm.core.model.VirtualApp
-import com.nextvm.core.model.VirtualConstants
 import com.nextvm.core.systemserviceproxy.packagemanager.VirtualPackageManagerService
 import timber.log.Timber
 import java.lang.reflect.InvocationHandler
@@ -62,8 +57,7 @@ class PackageManagerProxy(
     // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
     private val virtualApps = mutableMapOf<String, VirtualApp>()
 
-    // Cached PackageInfo for virtual apps
-    private val packageInfoCache = mutableMapOf<String, PackageInfo>()
+    private val infoFactory = PackageInfoFactory(context, virtualPm)
 
     private val gmsPolicy = GmsPackagePolicy()
 
@@ -93,19 +87,9 @@ class PackageManagerProxy(
         Timber.tag(TAG).d("Binder unregistration observed for $packageName")
     }
 
-    /**
-     * Get theme resource ID for a specific activity.
-     * Returns activity-specific theme if set, falls back to application theme.
-     */
-    fun getActivityTheme(packageName: String, activityName: String): Int {
-        val pkgInfo = virtualPm.getPackageInfo(
-            packageName,
-            PackageManager.GET_ACTIVITIES or PackageManager.GET_META_DATA
-        ) ?: return 0
-        val ai = pkgInfo.activities?.firstOrNull { it.name == activityName }
-        if (ai != null && ai.theme != 0) return ai.theme
-        return pkgInfo.applicationInfo?.theme ?: 0
-    }
+    /** Get theme resource ID for a specific activity (falls back to application theme). */
+    fun getActivityTheme(packageName: String, activityName: String): Int =
+        infoFactory.activityTheme(packageName, activityName)
 
     override fun invoke(proxy: Any, method: Method, args: Array<out Any>?): Any? {
         // PmTrace (v31): wrap the real dispatch; record-only, never
@@ -192,36 +176,6 @@ class PackageManagerProxy(
         }
     }
 
-    /**
-     * v149: legacy GET_SIGNATURES fallback. Disk-registered virtual
-     * records (registerPackageFromDisk) carry no signingInfo, so the
-     * data-layer fill in VirtualPackageManagerService leaves signatures
-     * null for them. Parse the sandbox APK directly (same bytes as the
-     * real APK, so same signatures) — the same extraction parseApkDirect
-     * already uses. getPackageArchiveInfo is not intercepted by this
-     * proxy, so there is no re-entrancy loop.
-     */
-    @Suppress("DEPRECATION")
-    private fun fillLegacySignatures(info: PackageInfo, flags: Int) {
-        if (flags and PackageManager.GET_SIGNATURES == 0) return
-        if (info.signatures != null) return
-        val apkPath = info.applicationInfo?.sourceDir ?: return
-        try {
-            val archive = context.packageManager.getPackageArchiveInfo(
-                apkPath, PackageManager.GET_SIGNATURES
-            )
-            val sigs = archive?.signatures
-            if (sigs != null) {
-                info.signatures = sigs
-                Timber.tag(TAG).d(
-                    "fillLegacySignatures: filled ${sigs.size} signatures from APK"
-                )
-            }
-        } catch (e: Exception) {
-            Timber.tag(TAG).w("fillLegacySignatures failed: ${e.message}")
-        }
-    }
-
     private fun handleGetPackageInfo(method: Method, args: Array<out Any>?): Any? {
         if (args == null || args.isEmpty()) return invokeOriginal(method, args)
 
@@ -230,8 +184,7 @@ class PackageManagerProxy(
 
         // The virtual service is the source of truth for Guest package data.
         if (packageName != null && virtualPm.isVirtualPackage(packageName)) {
-            val info = virtualPm.getPackageInfo(packageName, flags)
-            if (info != null) fillLegacySignatures(info, flags)
+            val info = infoFactory.virtualPackageInfo(packageName, flags)
             Timber.tag(TAG).d("Returning virtual PackageInfo for $packageName")
             return info
         }
@@ -277,7 +230,7 @@ class PackageManagerProxy(
         val packageName = args[0] as? String
         val flags = extractFlags(args, 1)
         if (packageName != null && virtualPm.isVirtualPackage(packageName)) {
-            val appInfo = virtualPm.getApplicationInfo(packageName, flags)
+            val appInfo = infoFactory.virtualApplicationInfo(packageName, flags)
             Timber.tag(TAG).d("Returning virtual ApplicationInfo for $packageName")
             return appInfo
         }
@@ -325,7 +278,7 @@ class PackageManagerProxy(
     private fun handleGetActivityInfo(method: Method, args: Array<out Any>?): Any? {
         val component = args?.firstOrNull { it is ComponentName } as? ComponentName
         if (component != null && virtualPm.isVirtualPackage(component.packageName)) {
-            return virtualPm.getActivityInfo(component, extractFlags(args, 1))
+            return infoFactory.virtualActivityInfo(component, extractFlags(args, 1))
         }
         if (callerResolver.isGuestProcess() && component != null &&
             !isSystemPackage(component.packageName) && component.packageName != context.packageName
@@ -492,176 +445,6 @@ class PackageManagerProxy(
         }
 
         return invokeOriginal(method, args)
-    }
-
-    /**
-     * Parse APK manifest directly using AssetManager to build PackageInfo cache.
-     * This bypasses PackageParser2 which triggers AconfigFlags static init
-     * that crashes on devices missing /vendor/etc/aconfig_flags.pb.
-     */
-    /**
-     * 从 APK 重建 [PackageInfo] 并缓存。
-     *
-     * 解析交给 `core:apk` 的 [ApkManifestExtractor]（与 UI 列表用同一份实现）；
-     * 这里只做 PM 侧的事：构造 Android 对象、补签名、写缓存。
-     *
-     * 上游实现；2026-09-26（7247831）起没有调用者（改走 VirtualPackageManagerService）。
-     * 保留作为「从 APK 重建 packageInfo」的兜底路径 —— 它填的字段比
-     * fillLegacySignatures 宽（activities/services/providers/permissions/version*）。
-     */
-    @Suppress("UnusedPrivateMember")
-    // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
-    private fun parseApkDirect(app: VirtualApp) {
-        try {
-            val extract = ApkManifestExtractor.extract(app.apkPath) ?: run {
-                Timber.tag(TAG).w("parseApkDirect: extract returned null for ${app.packageName}")
-                return
-            }
-
-            val info = PackageInfo()
-            info.packageName = extract.packageName
-            info.versionName = extract.versionName
-            @Suppress("DEPRECATION")
-            info.versionCode = extract.versionCode.toInt()
-
-            val dataDir = "${context.filesDir}/${VirtualConstants.VIRTUAL_DIR}/" +
-                    "${VirtualConstants.VIRTUAL_DATA_DIR}/${app.instanceId}"
-            val appInfo = ApplicationInfo().apply {
-                packageName = extract.packageName
-                sourceDir = app.apkPath
-                publicSourceDir = app.apkPath
-                this.dataDir = dataDir
-                nativeLibraryDir = "$dataDir/lib"
-                enabled = true
-                flags = ApplicationInfo.FLAG_INSTALLED
-                theme = extract.appThemeResId
-            }
-            info.applicationInfo = appInfo
-
-            info.activities = extract.activities.mapTo(mutableListOf()) { c ->
-                ActivityInfo().apply {
-                    name = c.name
-                    packageName = extract.packageName
-                    theme = c.theme
-                    applicationInfo = appInfo
-                }
-            }.toTypedArray()
-            info.services = extract.services.mapTo(mutableListOf()) { c ->
-                ServiceInfo().apply {
-                    name = c.name
-                    packageName = extract.packageName
-                }
-            }.toTypedArray()
-            info.providers = extract.providers.mapTo(mutableListOf()) { c ->
-                ProviderInfo().apply {
-                    name = c.name
-                    packageName = extract.packageName
-                    authority = c.authority
-                }
-            }.toTypedArray()
-            info.requestedPermissions = extract.permissions.toTypedArray()
-
-            extractSignatures(app.apkPath, extract.packageName, info)
-
-            packageInfoCache[extract.packageName] = info
-            Timber.tag(TAG).d(
-                "parseApkDirect: cached PackageInfo for ${extract.packageName} " +
-                        "(${extract.activities.size} activities, ${extract.services.size} services)"
-            )
-        } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "parseApkDirect failed for ${app.packageName}")
-        }
-    }
-
-    /**
-     * 从 APK 提取签名证书填进 [info]（GMS/Firebase 需要指纹校验）。
-     * 先 `GET_SIGNING_CERTIFICATES`，失败回落废弃的 `GET_SIGNATURES`；两者都失败只记日志。
-     */
-    @Suppress("DEPRECATION")
-    private fun extractSignatures(apkPath: String, packageName: String, info: PackageInfo) {
-        try {
-            val archive = context.packageManager.getPackageArchiveInfo(
-                apkPath,
-                PackageManager.GET_SIGNING_CERTIFICATES
-            )
-            if (archive?.signingInfo != null) {
-                info.signingInfo = archive.signingInfo
-                Timber.tag(TAG).d("parseApkDirect: extracted signingInfo for %s", packageName)
-                return
-            }
-            val legacy = context.packageManager.getPackageArchiveInfo(
-                apkPath,
-                PackageManager.GET_SIGNATURES
-            )
-            if (legacy?.signatures != null) {
-                info.signatures = legacy.signatures
-                Timber.tag(TAG).d("parseApkDirect: extracted legacy signatures for %s", packageName)
-            }
-        } catch (e: Exception) {
-            Timber.tag(TAG).w("Could not extract signing info for %s: %s", packageName, e.message)
-        }
-    }
-
-    @Suppress("UnusedPrivateMember")
-    // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
-    private fun buildApplicationInfo(app: VirtualApp): ApplicationInfo {
-        return ApplicationInfo().apply {
-            packageName = app.packageName
-            sourceDir = app.apkPath
-            publicSourceDir = app.apkPath
-            dataDir = "${context.filesDir}/${VirtualConstants.VIRTUAL_DIR}/${VirtualConstants.VIRTUAL_DATA_DIR}/${app.instanceId}"
-            nativeLibraryDir = "$dataDir/lib"
-            enabled = true
-            flags = ApplicationInfo.FLAG_INSTALLED or ApplicationInfo.FLAG_HAS_CODE
-
-            // Include meta-data from the guest APK so GMS/SDKs can read their
-            // <meta-data> tags (com.google.android.gms.version, etc.)
-            try {
-                val pm = context.packageManager
-                val pkgInfo = pm.getPackageArchiveInfo(
-                    app.apkPath,
-                    android.content.pm.PackageManager.GET_META_DATA
-                )
-                pkgInfo?.applicationInfo?.let { it2 ->
-                    it2.sourceDir = app.apkPath
-                    it2.publicSourceDir = app.apkPath
-                }
-                val bundle = pkgInfo?.applicationInfo?.metaData ?: android.os.Bundle()
-
-                // Inject GMS version if not present — many SDKs crash without this
-                if (!bundle.containsKey("com.google.android.gms.version")) {
-                    bundle.putInt("com.google.android.gms.version", 243431006)
-                }
-
-                this.metaData = bundle
-            } catch (e: Exception) {
-                Timber.tag(TAG).w("Failed to parse metaData from APK: ${app.apkPath}")
-                this.metaData = android.os.Bundle().apply {
-                    putInt("com.google.android.gms.version", 243431006)
-                }
-            }
-
-            // v135 path fidelity (CM-gated experiment): report
-            // stock-install paths. I/O on these is redirected by
-            // v135-pathfidelity rules registered at guest bind.
-            if (VirtualConstants.isPathFidelityGuest(app.packageName)) {
-                dataDir = VirtualConstants.syntheticDataDir(app.packageName)
-                // 加密存储目录同样会暴露沙箱，跟 dataDir 一起合成（真机两者常常相同）
-                deviceProtectedDataDir = dataDir
-                // credentialProtectedDataDir 在 android-35 SDK 里不是 public（编译报
-                // Unresolved reference），只能反射设置；设不上就跳过 —— 该字段用得很少。
-                runCatching {
-                    ApplicationInfo::class.java
-                        .getDeclaredField("credentialProtectedDataDir")
-                        .apply { isAccessible = true }
-                        .set(this, dataDir)
-                }
-                nativeLibraryDir = VirtualConstants.syntheticLibDir(app.packageName)
-                val synthApk = VirtualConstants.syntheticApkPath(app.packageName)
-                sourceDir = synthApk
-                publicSourceDir = synthApk
-            }
-        }
     }
 
     private fun invokeOriginal(method: Method, args: Array<out Any>?): Any? {
