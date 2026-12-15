@@ -50,24 +50,26 @@ object PackageConfigStore {
                 return cached
             }
             val j = JSONObject(f.readText())
+            // 旧结构文件（2026-12-15 用户口径：旧字段/旧文件全部不留）：
+            // 缺 hiddenHostPackages / hiddenVirtualPackages → 直接重写为新模板（旧内容丢弃）。
+            if (!j.has("hiddenHostPackages") || !j.has("hiddenVirtualPackages")) {
+                val out = JSONObject()
+                    .put("visibleHostPackages", JSONArray())
+                    .put("hiddenHostPackages", JSONArray())
+                    .put("hiddenVirtualPackages", JSONArray())
+                f.writeText(out.toString(2))
+                val cfg = PackageConfig()
+                cachedPath = f.absolutePath
+                cachedMtime = f.lastModified()
+                cachedStamp = now
+                cached = cfg
+                return cfg
+            }
             val cfg = PackageConfig(
                 readSet(j.optJSONArray("visibleHostPackages")),
                 readSet(j.optJSONArray("hiddenHostPackages")),
                 readSet(j.optJSONArray("hiddenVirtualPackages")),
             )
-            // 旧结构迁移（2026-12-15）：缺 hiddenHostPackages / hiddenVirtualPackages 时重写为新模板，
-            // 保留 visibleHostPackages；hostPackages 字段已迁到容器全局 packages-global.json。
-            if (!j.has("hiddenHostPackages") || !j.has("hiddenVirtualPackages")) {
-                try {
-                    val out = JSONObject()
-                        .put("visibleHostPackages", JSONArray(cfg.visibleHostPackages.toList()))
-                        .put("hiddenHostPackages", JSONArray())
-                        .put("hiddenVirtualPackages", JSONArray())
-                    f.writeText(out.toString(2))
-                    mt = f.lastModified()
-                } catch (_: Throwable) {
-                }
-            }
             cachedPath = f.absolutePath
             cachedMtime = mt
             cachedStamp = now
