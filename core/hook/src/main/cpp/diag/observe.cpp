@@ -50,6 +50,17 @@ bool ns_allow_symbol(const char* sym_name) {
 bool ns_observe_only(void* caller_ret) {
     // 快路径（非观测 guest）：一次 atomic load 就退出（无 dladdr、无锁）
     if (!g_observe_armed.load(std::memory_order_relaxed)) return false;
+    // 2026-12-15：translate 开关（运行时属性，免重编译/重装）——
+    // debug.nextvm.libTranslate=1 时白名单库不再走 observe-only，而是走正常翻译路径。
+    {
+        static int s_translate = -1;
+        if (s_translate < 0) {
+            char v[PROP_VALUE_MAX] = {0};
+            __system_property_get("debug.nextvm.libTranslate", v);
+            s_translate = (v[0] == '1') ? 1 : 0;
+        }
+        if (s_translate == 1) return false;
+    }
     if (caller_ret == nullptr) return false;
     char who[128] = "?";
     diag_caller(caller_ret, who, sizeof(who));
