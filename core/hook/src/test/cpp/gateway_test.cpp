@@ -57,6 +57,15 @@ int main() {
                "rule maps into sandbox");
     }
 
+    // ---- 2.6) alias 等价族：/data/user/0/ ↔ /data/data/ ----
+    {
+        RuleTable rules2;
+        rules2["/data/data/com.sandbox.probe/"] = "/sandbox/";
+        Decision d = resolve("/data/user/0/com.sandbox.probe/files/y.html", rules2, hidden, terminals);
+        expect(d.action == Action::MAP && d.path == "/sandbox/files/y.html",
+               "alias /data/user/0 -> /data/data rule");
+    }
+
     // ---- 3) hidden 子树 → DENY, ENOENT ----
     {
         Decision d = resolve("/data/user/0/com.nextvm.app", rules, hidden, terminals);

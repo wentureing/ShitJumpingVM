@@ -1,5 +1,6 @@
 // 路径网关（PathGateway）骨架实现 —— 2026-12-15；纯逻辑，无 Android/JNI 依赖。
 #include "gateway.h"
+#include "path_spoof.h"
 
 #include <vector>
 
@@ -83,7 +84,7 @@ Decision resolve(const std::string& path,
     }
 
     // 4) 规则最长前缀 → MAP（纯 path_rules 实现；等价族 alias 仍由调用方/后续批次接）
-    const std::string mapped = redirect_path(rules, p);
+    const std::string mapped = nextvm::spoof::redirect_path_with_alias(rules, p);
     if (!mapped.empty()) {
         d.action = Action::MAP;
         d.path = mapped;

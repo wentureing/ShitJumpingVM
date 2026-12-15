@@ -61,8 +61,12 @@ std::string redirect_path(const char* path) {
         g_diag_no_xlat.fetch_add(1, std::memory_order_relaxed);
         return "";
     }
-    // 规则匹配 + 等价族兜底都在 core/path_spoof.cpp（N1a 搬出）。
-    return nextvm::spoof::redirect_path_with_alias(g_path_redirects, std::string(path));
+    // 2026-12-15：统一走 PathGateway（规范化 → hidden 子树 → 规则 MAP 含 alias 等价族）。
+    static const std::vector<std::string> kNoTerminals;
+    const nextvm::path::Decision d =
+        nextvm::path::resolve(std::string(path), g_path_redirects, g_hidden_paths, kNoTerminals);
+    if (d.action == nextvm::path::Action::MAP) return d.path;
+    return "";
 }
 
 bool is_proc_self_path(const char* path) {
