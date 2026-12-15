@@ -61,10 +61,17 @@ std::string redirect_path(const char* path) {
         g_diag_no_xlat.fetch_add(1, std::memory_order_relaxed);
         return "";
     }
-    // 2026-12-15：统一走 PathGateway（规范化 → hidden 子树 → 规则 MAP 含 alias 等价族）。
-    static const std::vector<std::string> kNoTerminals;
+    // 2026-12-15：统一走 PathGateway（规范化 → hidden 子树 → 规则 MAP 含 alias 等价族 → 目标合法性）。
+    // terminal 根 = 规则目标前缀（沙箱真实根） + B 态外置根 + 容器数据根：
+    //   - 已经是 terminal 的路径直接 PASS（幂等，不再翻译）；
+    //   - 规则映射结果必须落在 terminal 内（否则 DENY/escape）。
+    std::vector<std::string> terminals;
+    terminals.reserve(g_path_redirects.size() + 2);
+    for (const auto& kv : g_path_redirects) terminals.push_back(kv.second);
+    terminals.push_back("/storage/emulated/0/vsandbox/");
+    terminals.push_back("/data/user/0/com.nextvm.app/");
     const nextvm::path::Decision d =
-        nextvm::path::resolve(std::string(path), g_path_redirects, g_hidden_paths, kNoTerminals);
+        nextvm::path::resolve(std::string(path), g_path_redirects, g_hidden_paths, terminals);
     if (d.action == nextvm::path::Action::MAP) return d.path;
     return "";
 }
