@@ -17,6 +17,11 @@ jboolean hooked_java_linux_access(JNIEnv* env, jclass, jstring path, jint mode);
 void hooked_java_linux_mkdir(JNIEnv* env, jclass, jstring path, jint mode);
 void hooked_java_linux_unlink(JNIEnv* env, jclass, jstring path);
 void hooked_java_linux_remove(JNIEnv* env, jclass, jstring path);
+// 2026-12-15：对照 AOSP libcore/io/Linux.java 补的路径型方法
+void hooked_java_linux_chmod(JNIEnv* env, jclass, jstring path, jint mode);
+void hooked_java_linux_link(JNIEnv* env, jclass, jstring oldPath, jstring newPath);
+void hooked_java_linux_symlink(JNIEnv* env, jclass, jstring oldPath, jstring newPath);
+jstring hooked_java_linux_readlink(JNIEnv* env, jclass, jstring path);
 void hooked_java_linux_rename(JNIEnv* env, jclass, jstring oldPath, jstring newPath);
 jobject hooked_java_linux_fstat(JNIEnv* env, jclass, jobject jfd);
 jobject hooked_java_linux_stat(JNIEnv* env, jclass, jstring jpath);

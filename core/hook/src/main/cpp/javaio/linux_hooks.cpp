@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <limits.h>
 
 jobject hooked_java_linux_open(JNIEnv* env, jclass, jstring path,
                                       jint flags, jint mode) {
@@ -154,6 +155,80 @@ void hooked_java_linux_remove(JNIEnv* env, jclass, jstring path) {
         java_io_record("remove", real.c_str(), err, 0);
         java_io_throw_errno(env, "remove", err, real.c_str());
     }
+}
+
+void hooked_java_linux_chmod(JNIEnv* env, jclass, jstring path, jint mode) {
+    if (path == nullptr) { java_io_throw_npe(env, "path == null"); return; }
+    std::string real;
+    bool translated = false;
+    java_io_resolve(env, path, &real, &translated);
+    if (real.empty()) return;
+    g_java_io_fs_total.fetch_add(1);
+    if (translated) g_java_io_fs_translated.fetch_add(1);
+    int r;
+    do {
+        r = ::chmod(real.c_str(), static_cast<mode_t>(mode));
+    } while (r == -1 && errno == EINTR);
+    if (r == -1) {
+        int err = errno;
+        g_java_io_fs_fail.fetch_add(1);
+        java_io_record("chmod", real.c_str(), err, 0);
+        java_io_throw_errno(env, "chmod", err, real.c_str());
+    }
+}
+
+static void java_io_link_common(JNIEnv* env, jstring oldPath, jstring newPath, bool symbolic) {
+    if (oldPath == nullptr || newPath == nullptr) {
+        java_io_throw_npe(env, "oldPath/newPath == null");
+        return;
+    }
+    std::string oldR, newR;
+    bool t1 = false, t2 = false;
+    java_io_resolve(env, oldPath, &oldR, &t1);
+    java_io_resolve(env, newPath, &newR, &t2);
+    if (oldR.empty() || newR.empty()) return;
+    g_java_io_fs_total.fetch_add(1);
+    if (t1 || t2) g_java_io_fs_translated.fetch_add(1);
+    int r;
+    do {
+        r = symbolic ? ::symlink(oldR.c_str(), newR.c_str())
+                     : ::link(oldR.c_str(), newR.c_str());
+    } while (r == -1 && errno == EINTR);
+    if (r == -1) {
+        int err = errno;
+        g_java_io_fs_fail.fetch_add(1);
+        java_io_record(symbolic ? "symlink" : "link", newR.c_str(), err, 0);
+        java_io_throw_errno(env, symbolic ? "symlink" : "link", err, newR.c_str());
+    }
+}
+
+void hooked_java_linux_link(JNIEnv* env, jclass, jstring oldPath, jstring newPath) {
+    java_io_link_common(env, oldPath, newPath, false);
+}
+
+void hooked_java_linux_symlink(JNIEnv* env, jclass, jstring oldPath, jstring newPath) {
+    java_io_link_common(env, oldPath, newPath, true);
+}
+
+jstring hooked_java_linux_readlink(JNIEnv* env, jclass, jstring path) {
+    if (path == nullptr) { java_io_throw_npe(env, "path == null"); return nullptr; }
+    std::string real;
+    bool translated = false;
+    java_io_resolve(env, path, &real, &translated);
+    if (real.empty()) return nullptr;
+    g_java_io_fs_total.fetch_add(1);
+    if (translated) g_java_io_fs_translated.fetch_add(1);
+    char buf[PATH_MAX];
+    ssize_t n = ::readlink(real.c_str(), buf, sizeof(buf) - 1);
+    if (n < 0) {
+        int err = errno;
+        g_java_io_fs_fail.fetch_add(1);
+        java_io_record("readlink", real.c_str(), err, 0);
+        java_io_throw_errno(env, "readlink", err, real.c_str());
+        return nullptr;
+    }
+    buf[n] = '\0';
+    return env->NewStringUTF(buf);
 }
 
 void hooked_java_linux_rename(JNIEnv* env, jclass, jstring oldPath, jstring newPath) {
