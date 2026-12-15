@@ -9,6 +9,7 @@ import android.provider.Settings
 import com.nextvm.core.common.diagnostics.DiagFiles
 import com.nextvm.core.common.diagnostics.DiagOutput
 import com.nextvm.core.common.findField
+import com.nextvm.core.binder.VirtualCallerResolver
 import com.nextvm.core.model.GmsServiceRouter
 import com.nextvm.core.model.VirtualApp
 import com.nextvm.core.model.VirtualConstants
@@ -107,6 +108,8 @@ class ActivityManagerProxy(
     private val virtualApps = mutableMapOf<String, VirtualApp>()
     private val hostPackage = VirtualConstants.HOST_PACKAGE
 
+    private val amTracer = AmTracer()
+
     // Providers declared by a guest are instantiated in-process by
     // VirtualApplicationManager. Keep their binders here so a guest lookup
     // never falls through to the real package installed on the device. The
@@ -172,6 +175,12 @@ class ActivityManagerProxy(
         // and what did handleStartActivity/AMS return for it?
         val isStart = method.name == "startActivity" ||
             method.name == "startActivityAsUser"
+        val isGuest = try {
+            VirtualCallerResolver.cachedSlotOrMinusOne() >= 0
+        } catch (_: Throwable) {
+            false
+        }
+        if (isGuest) amTracer.enter(method.name, args)
         if (traced) {
             val line = traceAmsCall(method.name, args, null, -1)
             // v42: the start witness must not die with the TRACE_MAX
@@ -182,7 +191,16 @@ class ActivityManagerProxy(
                 appendStartTrace(line ?: fallbackStartLine(method.name, args, null, -1))
             }
         }
-        val result = invokeDispatch(proxy, method, args)
+        var result: Any? = null
+        var thrown: Throwable? = null
+        try {
+            result = invokeDispatch(proxy, method, args)
+        } catch (t: Throwable) {
+            thrown = t
+            throw t
+        } finally {
+            if (isGuest) amTracer.exit(method.name, args, result, thrown)
+        }
         if (traced) {
             val line = traceAmsCall(method.name, args, result, 0)
             if (isStart) {
@@ -245,14 +263,20 @@ class ActivityManagerProxy(
             if (cause is SecurityException) {
                 // SecurityException from AMS = UID/package mismatch in virtual env.
                 // Swallow it to prevent UndeclaredThrowableException FATAL crashes.
-                Timber.tag(TAG).w("AMS SecurityException swallowed for $methodName: ${cause.message}")
+                Timber.tag(TAG).w(
+                    "AMS SecurityException swallowed for " + methodName +
+                        AmTracer.argsText(args) + ": " + cause.message
+                )
                 null
             } else {
                 // For non-security errors, try original one more time
                 try {
                     invokeOriginal(method, args)
                 } catch (e2: Exception) {
-                    Timber.tag(TAG).w("Fallback also failed for $methodName: ${e2.message}")
+                    Timber.tag(TAG).w(
+                        "Fallback also failed for " + methodName +
+                            AmTracer.argsText(args) + ": " + e2.message
+                    )
                     null
                 }
             }

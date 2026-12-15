@@ -184,6 +184,13 @@ class PackageManagerProxy(
 
         // The virtual service is the source of truth for Guest package data.
         if (packageName != null && virtualPm.isVirtualPackage(packageName)) {
+            if (!PackageVisibilityPolicy.isVirtualPackageVisible(
+                    context, callerResolver.currentInstanceId(), packageName
+                )
+            ) {
+                Timber.tag(TAG).d("Hiding virtual PackageInfo from Guest: $packageName")
+                return null
+            }
             val info = infoFactory.virtualPackageInfo(packageName, flags)
             Timber.tag(TAG).d("Returning virtual PackageInfo for $packageName")
             return info
@@ -230,6 +237,13 @@ class PackageManagerProxy(
         val packageName = args[0] as? String
         val flags = extractFlags(args, 1)
         if (packageName != null && virtualPm.isVirtualPackage(packageName)) {
+            if (!PackageVisibilityPolicy.isVirtualPackageVisible(
+                    context, callerResolver.currentInstanceId(), packageName
+                )
+            ) {
+                Timber.tag(TAG).d("Hiding virtual ApplicationInfo from Guest: $packageName")
+                return null
+            }
             val appInfo = infoFactory.virtualApplicationInfo(packageName, flags)
             Timber.tag(TAG).d("Returning virtual ApplicationInfo for $packageName")
             return appInfo
@@ -280,6 +294,12 @@ class PackageManagerProxy(
     private fun handleGetActivityInfo(method: Method, args: Array<out Any>?): Any? {
         val component = args?.firstOrNull { it is ComponentName } as? ComponentName
         if (component != null && virtualPm.isVirtualPackage(component.packageName)) {
+            if (!PackageVisibilityPolicy.isVirtualPackageVisible(
+                    context, callerResolver.currentInstanceId(), component.packageName
+                )
+            ) {
+                return null
+            }
             return infoFactory.virtualActivityInfo(component, extractFlags(args, 1))
         }
         if (callerResolver.isGuestProcess() && component != null &&

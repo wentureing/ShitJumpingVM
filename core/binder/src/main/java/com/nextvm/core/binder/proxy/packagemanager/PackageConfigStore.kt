@@ -6,17 +6,14 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * 每 guest 的包信息配置（2026-12-15，S1 骨架落地）。
- *
- * 文件：`<container files>/virtual/data/<instanceId>/files/package-config.json`
- *   { "visibleHostPackages": [], "hostPackages": ["..."] }
- * - visibleHostPackages 默认空（严格隐藏）；容器侧用自己能取得的信息生成 hostPackages 快照；
- * - 文件可被用户/容器修改；按 path + mtime 缓存，改动后自动失效。
+ * 每 guest 的包配置：可调用白名单 + 对其他 guest（虚拟包）的可见性。
+ * 文件 `<container files>/virtual/data/<instanceId>/files/package-config.json`；≤1s 生效。
  * 镜像文档：docs/代码镜像/core/binder/proxy/packagemanager/PackageConfigStore.md
  */
 data class PackageConfig(
     val visibleHostPackages: Set<String> = emptySet(),
-    val hostPackages: List<String> = emptyList(),
+    val hiddenHostPackages: Set<String> = emptySet(),
+    val hiddenVirtualPackages: Set<String> = emptySet(),
 )
 
 object PackageConfigStore {
@@ -35,21 +32,17 @@ object PackageConfigStore {
             if (cachedPath == f.absolutePath && now - cachedStamp < 1000L) return cached
             if (!f.exists()) {
                 dir.mkdirs()
-                // 容器侧用能取得的信息初始化：hostPackages = 宿主真实 PM 的包名快照（绕开代理）
-                val pkgs: List<String> = try {
-                    HostPackageQuery.installedApplicationPackages()
-                } catch (_: Throwable) {
-                    emptyList()
-                }
                 val json = JSONObject()
                     .put("visibleHostPackages", JSONArray())
-                    .put("hostPackages", JSONArray(pkgs))
+                    .put("hiddenHostPackages", JSONArray())
+                    .put("hiddenVirtualPackages", JSONArray())
                 f.writeText(json.toString(2))
+                val cfg = PackageConfig()
                 cachedPath = f.absolutePath
                 cachedMtime = f.lastModified()
                 cachedStamp = now
-                cached = PackageConfig(emptySet(), pkgs)
-                return cached
+                cached = cfg
+                return cfg
             }
             val mt = f.lastModified()
             if (cachedPath == f.absolutePath && cachedMtime == mt) {
@@ -57,10 +50,11 @@ object PackageConfigStore {
                 return cached
             }
             val j = JSONObject(f.readText())
-            val arr = j.optJSONArray("visibleHostPackages")
-            val visible = HashSet<String>()
-            if (arr != null) for (i in 0 until arr.length()) visible.add(arr.optString(i))
-            val cfg = PackageConfig(visible, emptyList())
+            val cfg = PackageConfig(
+                readSet(j.optJSONArray("visibleHostPackages")),
+                readSet(j.optJSONArray("hiddenHostPackages")),
+                readSet(j.optJSONArray("hiddenVirtualPackages")),
+            )
             cachedPath = f.absolutePath
             cachedMtime = mt
             cachedStamp = now
@@ -69,5 +63,11 @@ object PackageConfigStore {
         } catch (_: Throwable) {
             PackageConfig()
         }
+    }
+
+    private fun readSet(arr: JSONArray?): Set<String> {
+        val out = HashSet<String>()
+        if (arr != null) for (i in 0 until arr.length()) out.add(arr.optString(i))
+        return out
     }
 }

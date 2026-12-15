@@ -11,7 +11,7 @@ import com.nextvm.core.common.diagnostics.DiagFiles
 import com.nextvm.core.common.diagnostics.DiagOutput
 import com.nextvm.core.binder.proxy.launch.CrossPackageLaunchAction
 import com.nextvm.core.binder.proxy.launch.CrossPackageLaunchPolicy
-import com.nextvm.core.binder.proxy.packagemanager.PackageConfigStore
+import com.nextvm.core.binder.proxy.packagemanager.PackageVisibilityPolicy
 import com.nextvm.core.binder.proxy.packagemanager.PackageVisibilityPolicy
 import com.nextvm.core.model.VirtualConstants
 import com.nextvm.core.model.VirtualIntentExtras
@@ -413,8 +413,7 @@ class ActivityBinderWrap private constructor(
                 PackageVisibilityPolicy.isHostUserInstalledPackage(gateTarget)
             ) {
                 val gateInst = pmProxy.currentGuestInstanceId()
-                val gateWl = PackageConfigStore.load(context, gateInst)
-                    .visibleHostPackages.contains(gateTarget)
+                val gateWl = PackageVisibilityPolicy.isHostCallAllowed(context, gateInst, gateTarget)
                 val gateAct = CrossPackageLaunchPolicy
                     .decide(gateTarget, VirtualConstants.HOST_PACKAGE, true, gateWl)
                 if (gateAct == CrossPackageLaunchAction.DENY_NOT_FOUND) {
