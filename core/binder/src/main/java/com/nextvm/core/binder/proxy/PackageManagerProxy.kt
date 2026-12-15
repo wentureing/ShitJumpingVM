@@ -808,24 +808,55 @@ class PackageManagerProxy(
 // 文件：<container files>/virtual/data/<instanceId>/files/package-config.json
 //   { "visibleHostPackages": ["com.tencent.mm"], "hostPackages": [...] }
 // visibleHostPackages 默认空（严格隐藏）；hostPackages 为容器用自身可见信息生成的宿主包快照，仅供用户参考/挑选。
+private object PackageConfigCache {
+    @Volatile var path: String? = null
+    @Volatile var mtime: Long = -1L
+    @Volatile var stamp: Long = -1L
+    @Volatile var whitelist: Set<String> = emptySet()
+    @Volatile var generating: Boolean = false
+}
+
 private fun packageWhitelist(context: android.content.Context, instanceId: String?): Set<String> {
     if (instanceId.isNullOrEmpty()) return emptySet()
     return try {
         val dir = java.io.File(java.io.File(context.filesDir, "virtual/data/$instanceId"), "files")
         val f = java.io.File(dir, "package-config.json")
+        val now = System.currentTimeMillis()
+        // 缓存：同一路径 1s 内不重复读盘（getPackageInfo 是热查询）
+        if (PackageConfigCache.path == f.absolutePath && now - PackageConfigCache.stamp < 1000L) {
+            return PackageConfigCache.whitelist
+        }
         if (!f.exists()) {
             dir.mkdirs()
-            val pkgs = context.packageManager.getInstalledApplications(0).map { it.packageName }.sorted()
+            // 生成模板：用宿主真实 PM（绕过代理，避免代理内再查询）；失败则只写空模板
+            val pkgs: List<String> = try {
+                android.app.AppGlobals.getInitialApplication()?.packageManager
+                    ?.getInstalledApplications(0)?.map { it.packageName }?.sorted()
+                    ?: emptyList()
+            } catch (_: Throwable) { emptyList() }
             val json = org.json.JSONObject()
                 .put("visibleHostPackages", org.json.JSONArray())
                 .put("hostPackages", org.json.JSONArray(pkgs))
             f.writeText(json.toString(2))
+            PackageConfigCache.path = f.absolutePath
+            PackageConfigCache.mtime = f.lastModified()
+            PackageConfigCache.stamp = now
+            PackageConfigCache.whitelist = emptySet()
             return emptySet()
         }
+        val mt = f.lastModified()
+        if (PackageConfigCache.path == f.absolutePath && PackageConfigCache.mtime == mt) {
+            PackageConfigCache.stamp = now
+            return PackageConfigCache.whitelist
+        }
         val j = org.json.JSONObject(f.readText())
-        val a = j.optJSONArray("visibleHostPackages") ?: return emptySet()
+        val a = j.optJSONArray("visibleHostPackages")
         val out = HashSet<String>()
-        for (i in 0 until a.length()) out.add(a.optString(i))
+        if (a != null) for (i in 0 until a.length()) out.add(a.optString(i))
+        PackageConfigCache.path = f.absolutePath
+        PackageConfigCache.mtime = mt
+        PackageConfigCache.stamp = now
+        PackageConfigCache.whitelist = out
         out
     } catch (_: Throwable) {
         emptySet()
