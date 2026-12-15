@@ -83,9 +83,22 @@ Decision resolve(const std::string& path,
         }
     }
 
-    // 4) 规则最长前缀 → MAP（纯 path_rules 实现；等价族 alias 仍由调用方/后续批次接）
+    // 4) 规则最长前缀 → MAP（含 alias 等价族）
     const std::string mapped = nextvm::spoof::redirect_path_with_alias(rules, p);
     if (!mapped.empty()) {
+        // 5) 目标合法性：给了 terminal 根时必须落在其中，否则视作越界 → DENY(ENOENT)
+        if (!terminal_roots.empty()) {
+            bool inside = false;
+            for (const auto& t : terminal_roots) {
+                if (is_same_or_child(mapped, t)) { inside = true; break; }
+            }
+            if (!inside) {
+                d.action = Action::DENY;
+                d.err = 2;
+                d.reason = "escape";
+                return d;
+            }
+        }
         d.action = Action::MAP;
         d.path = mapped;
         d.reason = "rule";

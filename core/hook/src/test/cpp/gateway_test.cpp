@@ -66,6 +66,15 @@ int main() {
                "alias /data/user/0 -> /data/data rule");
     }
 
+    // ---- 2.7) 目标越界 → DENY(escape) ----
+    {
+        RuleTable rules3;
+        rules3["/data/user/0/com.sandbox.probe/"] = "/outside/";
+        Decision d = resolve("/data/user/0/com.sandbox.probe/files/z.html", rules3, hidden, terminals);
+        expect(d.action == Action::DENY && d.err == 2 && std::string(d.reason) == "escape",
+               "mapped target outside terminals denied");
+    }
+
     // ---- 3) hidden 子树 → DENY, ENOENT ----
     {
         Decision d = resolve("/data/user/0/com.nextvm.app", rules, hidden, terminals);
