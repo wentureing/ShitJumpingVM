@@ -397,6 +397,24 @@ class ActivityBinderWrap private constructor(
         val proxy = ActivityManagerProxy.activeInstance
         val rewritten = proxy?.rewriteGuestStartIntent(intent)
         if (rewritten == null) {
+            // 2026-12-15 S3：跨包启动门（规则见 CrossPackageLaunchPolicy；系统包/隐式仍走原路径）
+            val gateTarget = intent.component?.packageName
+            if (proxy != null && gateTarget != null && gateTarget != VirtualConstants.HOST_PACKAGE) {
+                val gateApp = android.app.AppGlobals.getInitialApplication()
+                if (gateApp != null && com.nextvm.core.binder.proxy.packagemanager.PackageVisibilityPolicy
+                        .isHostUserInstalledPackage(gateTarget)) {
+                    val gateInst = intent.getStringExtra(VirtualIntentExtras.INSTANCE_ID)
+                    val gateWl = com.nextvm.core.binder.proxy.packagemanager.PackageConfigStore
+                        .load(gateApp, gateInst).visibleHostPackages.contains(gateTarget)
+                    val gateAct = com.nextvm.core.binder.proxy.launch.CrossPackageLaunchPolicy
+                        .decide(gateTarget, gateApp.packageName, true, gateWl)
+                    if (gateAct == com.nextvm.core.binder.proxy.launch.CrossPackageLaunchAction.DENY_NOT_FOUND) {
+                        trace("start denied: hidden host package " + gateTarget + " (not in whitelist)")
+                        throw android.content.ActivityNotFoundException(
+                            "Unable to find explicit activity class {" + gateTarget + "}; not installed in sandbox")
+                    }
+                }
+            }
             // L2 观测（零行为变化）：一次打点就能看到 AMS `computeTargetTask()` 的全部输入。
             // 判据对应 AOSP android15-release ActivityStarter:
             //   ① resultTo==null && NEW_TASK  ⇒ return null ⇒ **新建 task** ⇒ START_SUCCESS
