@@ -334,6 +334,10 @@ class ActivityBinderWrap private constructor(
                 code, data, reply, flags,
                 code == codeStartActivityAsUser
             )
+        } catch (denied: GateActivityNotFoundException) {
+            // 门拒绝必须抛回调用方（不能回落 original，否则真实宿主应用会被拉起）
+            trace("start denied -> propagate to caller: " + denied.message)
+            throw denied
         } catch (t: Throwable) {
             trace("intercept failed <" + t.javaClass.simpleName + "> " +
                 t.message + " — forwarding original")
@@ -415,7 +419,7 @@ class ActivityBinderWrap private constructor(
                     .decide(gateTarget, VirtualConstants.HOST_PACKAGE, true, gateWl)
                 if (gateAct == CrossPackageLaunchAction.DENY_NOT_FOUND) {
                     trace("start denied: hidden host package " + gateTarget + " (not in whitelist)")
-                    throw android.content.ActivityNotFoundException(
+                    throw GateActivityNotFoundException(
                         "Unable to find explicit activity class {" + gateTarget + "}; not installed in sandbox")
                 }
             }
@@ -671,3 +675,7 @@ class ActivityBinderWrap private constructor(
         }
     }
 }
+
+/** 跨包启动门拒绝（必须穿透 transact 的 fallback-original，抛给调用方）。 */
+private class GateActivityNotFoundException(message: String) :
+    android.content.ActivityNotFoundException(message)
