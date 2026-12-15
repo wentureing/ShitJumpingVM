@@ -244,8 +244,12 @@ class PackageManagerProxy(
                 return getGmsPackageInfo(method, args, packageName)
             }
             val realInfo = invokeOriginal(method, args) as? PackageInfo
+            // 2026-12-15：每 guest 的可见宿主包白名单（<guest files>/package-config.json，容器生成、可改）
+            val inWhitelist = packageName != null &&
+                packageWhitelist(context, callerResolver.currentInstanceId()).contains(packageName)
             return if (realInfo?.applicationInfo?.flags?.and(ApplicationInfo.FLAG_SYSTEM) != 0 ||
-                packageName == context.packageName
+                packageName == context.packageName ||
+                inWhitelist
             ) {
                 realInfo
             } else {
@@ -797,5 +801,33 @@ class PackageManagerProxy(
     private fun invokeOriginal(method: Method, args: Array<out Any>?): Any? {
         return if (args != null) method.invoke(original, *args)
         else method.invoke(original)
+    }
+}
+
+// 2026-12-15：每 guest 的可见宿主包白名单（容器侧生成、可修改）。
+// 文件：<container files>/virtual/data/<instanceId>/files/package-config.json
+//   { "visibleHostPackages": ["com.tencent.mm"], "hostPackages": [...] }
+// visibleHostPackages 默认空（严格隐藏）；hostPackages 为容器用自身可见信息生成的宿主包快照，仅供用户参考/挑选。
+private fun packageWhitelist(context: android.content.Context, instanceId: String?): Set<String> {
+    if (instanceId.isNullOrEmpty()) return emptySet()
+    return try {
+        val dir = java.io.File(java.io.File(context.filesDir, "virtual/data/$instanceId"), "files")
+        val f = java.io.File(dir, "package-config.json")
+        if (!f.exists()) {
+            dir.mkdirs()
+            val pkgs = context.packageManager.getInstalledApplications(0).map { it.packageName }.sorted()
+            val json = org.json.JSONObject()
+                .put("visibleHostPackages", org.json.JSONArray())
+                .put("hostPackages", org.json.JSONArray(pkgs))
+            f.writeText(json.toString(2))
+            return emptySet()
+        }
+        val j = org.json.JSONObject(f.readText())
+        val a = j.optJSONArray("visibleHostPackages") ?: return emptySet()
+        val out = HashSet<String>()
+        for (i in 0 until a.length()) out.add(a.optString(i))
+        out
+    } catch (_: Throwable) {
+        emptySet()
     }
 }
