@@ -2,6 +2,7 @@ package com.nextvm.core.binder.proxy
 
 import android.content.Context
 import android.os.Environment
+import com.nextvm.core.common.DebugFlags
 import com.nextvm.core.common.findField
 import com.nextvm.core.model.DeviceProfile
 import com.nextvm.core.model.NetworkPolicy
@@ -1562,7 +1563,7 @@ internal class TelephonyManagerProxyHandler(
             }
         } catch (e: SecurityException) {
             // UID/package security mismatch — return safe defaults for virtual calls
-            Timber.tag(TAG).w("SecurityException in ${method.name}: ${e.message}")
+            Timber.tag(TAG).w(e, "SecurityException in ${method.name}: ${e.message}")
             getDefaultForMethod(method.name)
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Error in ${method.name}")
@@ -3443,6 +3444,7 @@ internal class JobSchedulerProxyHandler(
                 val cause = (t as? java.lang.reflect.InvocationTargetException)?.cause ?: t
                 if (cause is SecurityException) {
                     if (rethrowSecurity) throw cause
+                    Timber.tag("SvcProxyMgr").w(cause, "SecurityException swallowed: ${method.name}")
                     val d = proxyDefaultFor(method.returnType, method.name)
                     svcTrace(
                         service = "proxy",
@@ -3503,6 +3505,7 @@ internal class JobSchedulerProxyHandler(
 // body where a top-level const/fun is illegal (v31 first build broke
 // exactly here).
 private const val SVC_TRACE_MAX = 400
+private val SVC_TRACE_LIMIT: Int by lazy { DebugFlags.traceLimit(SVC_TRACE_MAX) }
 private val svcTraceCount = java.util.concurrent.atomic.AtomicInteger(0)
 
 /**
@@ -3541,7 +3544,7 @@ internal fun svcTrace(
 ) {
     try {
         val n = svcTraceCount.incrementAndGet()
-        if (n > SVC_TRACE_MAX) return
+        if (n > SVC_TRACE_LIMIT) return
         val sb = StringBuilder()
         sb.append(if (phase < 0) ">> " else "<< ")
             .append(service).append('.').append(methodName)

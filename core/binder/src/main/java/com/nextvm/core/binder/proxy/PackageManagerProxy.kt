@@ -157,7 +157,7 @@ class PackageManagerProxy(
             // For SecurityExceptions from virtual app operations, swallow rather than propagate
             val cause = if (e is java.lang.reflect.InvocationTargetException) e.cause else e
             if (cause is SecurityException) {
-                Timber.tag(TAG).w("PM SecurityException swallowed for $methodName: ${cause.message}")
+                Timber.tag(TAG).w(cause, "PM SecurityException swallowed for $methodName: ${cause.message}")
                 null
             } else if (callerResolver.isGuestProcess() && isGuestIsolatedMethod(methodName)) {
                 // Never recover an isolation failure by forwarding the same

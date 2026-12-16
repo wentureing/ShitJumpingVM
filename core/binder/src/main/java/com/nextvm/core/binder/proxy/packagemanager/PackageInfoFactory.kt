@@ -52,7 +52,10 @@ class PackageInfoFactory(
     private fun fillLegacySignatures(info: PackageInfo, flags: Int) {
         if (flags and PackageManager.GET_SIGNATURES == 0) return
         if (info.signatures != null) return
-        val apkPath = info.applicationInfo?.sourceDir ?: return
+        val packageName = info.packageName
+        val apkPath = virtualPm.getRecord(packageName)?.virtualApp?.apkPath
+            ?: info.applicationInfo?.sourceDir
+            ?: return
         try {
             val archive = context.packageManager.getPackageArchiveInfo(
                 apkPath, PackageManager.GET_SIGNATURES
@@ -61,11 +64,13 @@ class PackageInfoFactory(
             if (sigs != null) {
                 info.signatures = sigs
                 Timber.tag(TAG).d(
-                    "fillLegacySignatures: filled ${sigs.size} signatures from APK"
+                    "fillLegacySignatures: filled ${sigs.size} signatures from APK ($apkPath)"
                 )
+            } else {
+                Timber.tag(TAG).w("fillLegacySignatures: archive/signatures null ($apkPath)")
             }
         } catch (e: Exception) {
-            Timber.tag(TAG).w("fillLegacySignatures failed: ${e.message}")
+            Timber.tag(TAG).w("fillLegacySignatures failed ($apkPath): ${e.message}")
         }
     }
 

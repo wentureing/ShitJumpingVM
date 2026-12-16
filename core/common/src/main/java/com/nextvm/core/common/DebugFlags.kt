@@ -51,6 +51,8 @@ object DebugFlags {
 
     /** 详细输出（目录方法调用、open 命中/未命中），默认 false。 */
     const val VERBOSE = "verbose"
+    /** trace 上限（PmTracer / AmTracer / svcTrace）：`debug.nextvm.traceMax=N`。 */
+    const val TRACE_MAX = "traceMax"
 
     /**
      * secneo 加固调查探针（v53–v63），默认 **false**。
@@ -151,6 +153,13 @@ object DebugFlags {
      * 用于 `container-evidence` 这类"把当时的配置记下来"的场景：
      * `libAllow` / `symAllow` / `pkgAllow` 是逗号分隔的列表，不是布尔。
      */
+    /** trace 上限（PmTracer/AmTracer/svcTrace）：`debug.nextvm.traceMax=N`；未设/无效回退 default。 */
+    fun traceLimit(default: Int): Int {
+        if (!ENABLED) return default
+        val n = str(TRACE_MAX).toIntOrNull() ?: return default
+        return if (n > 0) n else default
+    }
+
     fun str(name: String): String {
         if (!ENABLED) return ""
         return readProperty(PREFIX + name) ?: ""

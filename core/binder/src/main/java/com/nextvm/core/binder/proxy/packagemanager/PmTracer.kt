@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
+import com.nextvm.core.common.DebugFlags
 import timber.log.Timber
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -14,7 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class PmTracer(
     private val sink: (String) -> Unit = { Timber.tag(TAG).i(it) },
-    private val maxRecords: Int = DEFAULT_MAX,
+    private val maxRecords: Int = DebugFlags.traceLimit(DEFAULT_MAX),
 ) {
     private val count = AtomicInteger(0)
 

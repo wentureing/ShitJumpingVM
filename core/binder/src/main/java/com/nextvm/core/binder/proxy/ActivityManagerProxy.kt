@@ -267,6 +267,7 @@ class ActivityManagerProxy(
                 // SecurityException from AMS = UID/package mismatch in virtual env.
                 // Swallow it to prevent UndeclaredThrowableException FATAL crashes.
                 Timber.tag(TAG).w(
+                    cause,
                     "AMS SecurityException swallowed for " + methodName +
                         AmTracer.argsText(args) + ": " + cause.message
                 )

@@ -2,6 +2,7 @@ package com.nextvm.core.binder.proxy
 
 import android.content.ComponentName
 import android.content.Intent
+import com.nextvm.core.common.DebugFlags
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -12,7 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class AmTracer(
     private val sink: (String) -> Unit = { Timber.tag(TAG).i(it) },
-    private val perMethodMax: Int = 20,
+    private val perMethodMax: Int = DebugFlags.traceLimit(20),
 ) {
     private val counts = ConcurrentHashMap<String, AtomicInteger>()
 
