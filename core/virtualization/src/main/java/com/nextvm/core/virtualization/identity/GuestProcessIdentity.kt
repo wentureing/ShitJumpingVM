@@ -1,6 +1,7 @@
 package com.nextvm.core.virtualization.identity
 
 import com.nextvm.core.common.DebugTrace
+import com.nextvm.core.common.findField
 import com.nextvm.core.model.identity.DeviceIdentity
 import com.nextvm.core.model.identity.DeviceIdentityDeriver
 import com.nextvm.core.model.identity.IdentityField
@@ -19,11 +20,44 @@ object GuestProcessIdentity {
         val fromFile = identityDir?.let { IdentityFile.read(IdentityFile.fileOf(it)) }
         val identity = fromFile ?: fallback(instanceId)
         current = identity
+        applyAndroidId(identity.androidId)
         DebugTrace.event(
             "identity",
             "install instance=$instanceId src=${if (fromFile != null) "file" else "fallback"} " +
                 "androidId=${mask(identity.androidId)} imei=${mask(identity.imei)}"
         )
+    }
+
+    /**
+     * 让 guest 进程内 Settings.Secure.getString(ANDROID_ID) 读到派生值。
+     * Android 15 的 Settings.Secure.getStringForUser 先查 sNameValueCache.mValues（AOSP Settings.java 已核对），
+     * 且 guest 进程内存独立（fork COW）→ 只影响本 guest 进程。
+     */
+    private fun applyAndroidId(androidId: String?) {
+        if (androidId.isNullOrEmpty()) return
+        try {
+            val secureClass = Class.forName("android.provider.Settings\$Secure")
+            val cacheField = findField(secureClass, "sNameValueCache") ?: run {
+                DebugTrace.event("identity", "android_id override FAIL: no sNameValueCache")
+                return
+            }
+            cacheField.isAccessible = true
+            val cache = cacheField.get(null) ?: return
+            val valuesField = findField(cache.javaClass, "mValues") ?: run {
+                DebugTrace.event("identity", "android_id override FAIL: no mValues")
+                return
+            }
+            valuesField.isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            val values = valuesField.get(cache) as? MutableMap<String, String> ?: run {
+                DebugTrace.event("identity", "android_id override FAIL: mValues type")
+                return
+            }
+            values["android_id"] = androidId
+            DebugTrace.event("identity", "android_id override installed len=${androidId.length}")
+        } catch (t: Throwable) {
+            DebugTrace.event("identity", "android_id override FAIL: ${t.javaClass.simpleName}: ${t.message}")
+        }
     }
 
     fun current(): DeviceIdentity? = current

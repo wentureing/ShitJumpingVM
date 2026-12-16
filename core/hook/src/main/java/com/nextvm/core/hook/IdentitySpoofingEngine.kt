@@ -29,6 +29,7 @@ import javax.inject.Singleton
  * Uses HookEngine for field modifications and stores original values
  * for clean restoration.
  */
+@Deprecated("设备身份已改由 core:model/identity + GuestProcessIdentity 实现（2026-12-15）；仅保留 initialize()")
 @Singleton
 class IdentitySpoofingEngine @Inject constructor(
     private val hookEngine: HookEngine

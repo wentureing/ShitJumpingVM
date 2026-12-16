@@ -70,7 +70,7 @@ class SystemServiceProxyManager @Inject constructor() {
         const val SERVICE_SEARCH = "search"
         const val SERVICE_SHORTCUT = "shortcut"
         const val SERVICE_CROSS_PROFILE = "crossprofileapps"
-        const val SERVICE_DEVICE_IDENTIFIERS = "device_identifiers_policy"
+        const val SERVICE_DEVICE_IDENTIFIERS = "device_identifiers"
     }
 
     // Virtual app tracking
@@ -186,6 +186,7 @@ class SystemServiceProxyManager @Inject constructor() {
         installNotificationProxy(context)
         installLocationProxy(context)
         installTelephonyProxy(context)
+        installDeviceIdentifiersProxy()
         installConnectivityProxy(context)
         installAlarmProxy(context)
         installClipboardProxy(context)
@@ -870,6 +871,40 @@ class SystemServiceProxyManager @Inject constructor() {
             }
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Failed to install TelephonyManager proxy")
+        }
+    }
+
+    /** Build.getSerial() → IDeviceIdentifiersPolicyService.getSerialForPackage（AOSP Build.java 已核对）。 */
+    private fun installDeviceIdentifiersProxy() {
+        try {
+            installViaServiceManagerCache(
+                serviceName = SERVICE_DEVICE_IDENTIFIERS,
+                interfaceClassName = "android.os.IDeviceIdentifiersPolicyService"
+            ) { original ->
+                object : BaseServiceProxy(original, this) {
+                    override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
+                        if (!isVirtual) return invokeOriginalOf(original, method, args)
+                        if (method.name == "getSerialForPackage") {
+                            val outcome = DeviceIdentifierPolicy.decide(
+                                DeviceIdentifierApi.SERIAL,
+                                android.os.Build.VERSION.SDK_INT,
+                                DeviceIdentifierPolicy.MODE_NULL,
+                                android.os.Process.myUid()
+                            )
+                            if (outcome is IdentifierOutcome.Throws) {
+                                svcTrace(
+                                    "device_identifiers", method.name, true,
+                                    "policy=" + outcome.type, args, null, 1, null
+                                )
+                                throw SecurityException("getSerial: " + outcome.message)
+                            }
+                        }
+                        return invokeOriginalOf(original, method, args)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Timber.tag(TAG).e(e, "Failed to install device identifiers proxy")
         }
     }
 
