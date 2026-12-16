@@ -244,6 +244,7 @@ class ActivityManagerProxy(
                 "broadcastIntentWithFeature" -> handleBroadcastIntent(method, args)
                 "getContentProvider" -> handleGetContentProvider(method, args)
                 "getRunningAppProcesses" -> handleGetRunningAppProcesses(method, args)
+                "getHistoricalProcessExitReasons" -> handleHistoricalExitReasons(method, args)
                 "getIntentSender",
                 "getIntentSenderWithFeature" -> handleGetIntentSender(method, args)
                 "checkPermissionForDevice",
@@ -1300,6 +1301,21 @@ class ActivityManagerProxy(
         val pkg = procName.substringBefore(':')
         if (pkg.isEmpty() || pkg == hostPackage) return null
         return virtualApps[pkg]
+    }
+
+    /**
+     * 2026-12-17: getHistoricalProcessExitReasons for a guest package.
+     * AOSP 只在 target appId != caller appId 时要 DUMP；容器里 guest 包在系统 PMS 不存在
+     * （INVALID_UID）→ AMS 抛 SecurityException → 通用 catch 吞成 null。这里对 guest 包
+     * 直接返回空列表（真机无记录时也是空列表）。
+     */
+    private fun handleHistoricalExitReasons(method: Method, args: Array<out Any>?): Any? {
+        val pkg = args?.filterIsInstance<String>()?.firstOrNull()
+        if (pkg != null && (virtualApps.containsKey(pkg) || pkg == currentGuestApp()?.packageName)) {
+            Timber.tag(TAG).d("getHistoricalProcessExitReasons($pkg) -> empty list (guest)")
+            return java.util.ArrayList<android.app.ApplicationExitInfo>()
+        }
+        return invokeOriginal(method, args)
     }
 
     private fun handleKillProcess(method: Method, args: Array<out Any>?, methodName: String): Any? {

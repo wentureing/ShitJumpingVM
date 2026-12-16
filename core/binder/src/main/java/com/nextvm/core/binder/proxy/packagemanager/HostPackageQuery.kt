@@ -1,6 +1,7 @@
 package com.nextvm.core.binder.proxy.packagemanager
 
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 
 /**
  * 宿主真实 PM 查询（直接调原始 IPackageManager，绕开 PackageManagerProxy 自身）。
@@ -43,6 +44,35 @@ object HostPackageQuery {
             emptyList()
         }
     }
+
+    /** 宿主全部已安装包（反射原始 PM；flags 透传 GET_SIGNATURES/GET_PERMISSIONS 等）。 */
+    fun installedPackages(flags: Int): List<PackageInfo> =
+        invokeList("getInstalledPackages", flags).mapNotNull { it as? PackageInfo }
+
+    /** 宿主全部已安装应用（反射原始 PM）。 */
+    fun installedApplications(flags: Int): List<ApplicationInfo> =
+        invokeList("getInstalledApplications", flags).mapNotNull { it as? ApplicationInfo }
+
+    private fun invokeList(name: String, flags: Int): List<*> {
+        val orig = original ?: return emptyList()
+        val m = orig.javaClass.methods.firstOrNull {
+            it.name == name && it.parameterTypes.size == 2 && isNumeric(it.parameterTypes[0])
+        } ?: return emptyList()
+        val first = if (isLong(m.parameterTypes[0])) flags.toLong() else flags
+        val raw = m.invoke(orig, first, 0)
+        return when (raw) {
+            is List<*> -> raw
+            null -> emptyList()
+            else -> try {
+                (raw.javaClass.getMethod("getList").invoke(raw) as? List<*>).orEmpty()
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+    }
+
+    private fun isNumeric(t: Class<*>): Boolean =
+        isLong(t) || t == Integer.TYPE || t == Integer::class.java
 
     private fun method(
         name: String,

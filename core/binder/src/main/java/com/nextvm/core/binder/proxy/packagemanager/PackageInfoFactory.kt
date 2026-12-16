@@ -54,7 +54,8 @@ class PackageInfoFactory(
                 declaredPermissions = app.requestedPermissions,
                 overrides = app.permissionOverrides
             )
-            if (d.granted) out[i] = PackageInfo.REQUESTED_PERMISSION_GRANTED
+            out[i] = PackageInfo.REQUESTED_PERMISSION_REQUIRED or
+                (if (d.granted) PackageInfo.REQUESTED_PERMISSION_GRANTED else 0)
         }
         info.requestedPermissionsFlags = out
     }

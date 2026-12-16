@@ -383,25 +383,60 @@ class PackageManagerProxy(
 
     private fun handleGetInstalledPackages(method: Method, args: Array<out Any>?): Any? {
         if (callerResolver.isGuestProcess()) {
-            val packages = virtualPm.getInstalledPackages(extractFlags(args))
+            val flags = extractFlags(args)
+            val virtual = virtualPm.getInstalledPackages(flags)
+            val host = hostVisiblePackages(flags)
+            val merged = LinkedHashMap<String, PackageInfo>()
+            for (p in host) p.packageName?.let { merged[it] = p }
+            for (p in virtual) p.packageName?.let { merged[it] = p }
             Timber.tag(TAG).d(
-                "Guest getInstalledPackages -> ${packages.mapNotNull { it.packageName }}"
+                "Guest getInstalledPackages -> virtual=${virtual.size} host=${host.size} total=${merged.size}"
             )
-            return wrapListReturnValue(method.returnType, packages)
+            return wrapListReturnValue(method.returnType, merged.values.toList())
         }
         return invokeOriginal(method, args)
     }
 
     private fun handleGetInstalledApplications(method: Method, args: Array<out Any>?): Any? {
         if (callerResolver.isGuestProcess()) {
-            val applications = virtualPm.getInstalledApplications(extractFlags(args))
+            val flags = extractFlags(args)
+            val virtual = virtualPm.getInstalledApplications(flags)
+            val host = hostVisibleApplications(flags)
+            val merged = LinkedHashMap<String, ApplicationInfo>()
+            for (a in host) a.packageName?.let { merged[it] = a }
+            for (a in virtual) a.packageName?.let { merged[it] = a }
             Timber.tag(TAG).d(
-                "Guest getInstalledApplications -> ${applications.map { it.packageName }}"
+                "Guest getInstalledApplications -> virtual=${virtual.size} host=${host.size} total=${merged.size}"
             )
-            return wrapListReturnValue(method.returnType, applications)
+            return wrapListReturnValue(method.returnType, merged.values.toList())
         }
         return invokeOriginal(method, args)
     }
+
+    /** 宿主快照（hostPackages）+ 可见性过滤后的真实 PackageInfo（2026-12-17 用户同意复用快照）。 */
+    private fun hostVisiblePackages(flags: Int): List<PackageInfo> =
+        try {
+            val instanceId = callerResolver.currentInstanceId()
+            HostPackageQuery.installedPackages(flags).filter { p ->
+                val name = p.packageName ?: return@filter false
+                !PackageVisibilityPolicy.isContainerPackageName(name) &&
+                    PackageVisibilityPolicy.isHostPackageVisible(context, instanceId, name, false)
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+
+    private fun hostVisibleApplications(flags: Int): List<ApplicationInfo> =
+        try {
+            val instanceId = callerResolver.currentInstanceId()
+            HostPackageQuery.installedApplications(flags).filter { a ->
+                val name = a.packageName ?: return@filter false
+                !PackageVisibilityPolicy.isContainerPackageName(name) &&
+                    PackageVisibilityPolicy.isHostPackageVisible(context, instanceId, name, false)
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
 
     /** 当前调用是否来自 WebView（Chromium）；容器包名查询只对它放行（映射为 guest 自己）。 */
     private fun isWebViewCaller(): Boolean =
@@ -462,10 +497,7 @@ class PackageManagerProxy(
         }
         val record = effective?.let { virtualPm.getRecord(it) }
         if (record != null) {
-            // Return a virtual UID based on process slot
-            val app = record.virtualApp
-            val virtualUid = 10000 + app.processSlot + 1000 // Offset to avoid conflicts
-            return virtualUid
+            return virtualPm.virtualUid(record.virtualApp)
         }
 
         return invokeOriginal(method, args)

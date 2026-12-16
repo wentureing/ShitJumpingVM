@@ -253,7 +253,27 @@ class VirtualPackageManagerService @Inject constructor() {
             this.flags = this.flags or ApplicationInfo.FLAG_INSTALLED or ApplicationInfo.FLAG_HAS_CODE
             // origin 里没有解析到该字段（实测 guest 读到 0），以安装记录为准。
             this.targetSdkVersion = record.virtualApp.targetSdkVersion
+            this.minSdkVersion = record.virtualApp.minSdkVersion
+            this.className = record.virtualApp.applicationClassName ?: this.className
+            if (record.virtualApp.isDebuggable) {
+                this.flags = this.flags or ApplicationInfo.FLAG_DEBUGGABLE
+            }
+            this.uid = virtualUid(record.virtualApp)
         }
+    }
+
+    /**
+     * 虚拟 uid（2026-12-17）：以容器进程 uid 为原点 + instanceId 稳定散列，落在真机 app uid 区间
+     * （10000..19999）；同 instance 稳定、不同 instance 不同，且不等于容器 uid。
+     */
+    fun virtualUid(app: VirtualApp, containerUid: Int = android.os.Process.myUid()): Int {
+        val base = (containerUid - 10000).coerceAtLeast(0)
+        val h = (app.instanceId.hashCode() and 0x7fffffff) % 1000
+        var uid = 10000 + ((base + 137 + h) % 9000)
+        if (uid == containerUid) {
+            uid += 1
+        }
+        return uid
     }
 
     /**
@@ -338,15 +358,15 @@ class VirtualPackageManagerService @Inject constructor() {
             // the common ACTION_MAIN/CATEGORY_LAUNCHER query. Full implicit
             // intent matching will be added when parsed intent filters are
             // persisted in ComponentDetail.
-            val isLauncherQuery = targetPkg == null &&
-                intent.action == Intent.ACTION_MAIN &&
-                intent.hasCategory(Intent.CATEGORY_LAUNCHER)
+            // 2026-12-17: AOSP 匹配语义下 intent 无 category 也能命中 MAIN filter；
+            // 无 targetPkg 的 ACTION_MAIN（resolveActivity(new Intent(ACTION_MAIN))）返回 mainActivity。
+            val isMainQuery = targetPkg == null && intent.action == Intent.ACTION_MAIN
 
             // For package-targeted implicit intents, return the recorded
-            // activities. For a global launcher query, return only the app's
+            // activities. For a global launcher/main query, return only the app's
             // declared main activity.
-            if (targetPkg == pkgName || isLauncherQuery) {
-                val activities = if (isLauncherQuery) {
+            if (targetPkg == pkgName || isMainQuery) {
+                val activities = if (isMainQuery) {
                     val mainName = record.mainActivity
                     record.packageInfo.activities?.filter { ai ->
                         mainName == null || ai.name == mainName
