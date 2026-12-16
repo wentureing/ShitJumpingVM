@@ -2,7 +2,6 @@ package com.nextvm.core.binder.proxy
 
 import android.content.Context
 import android.os.Environment
-import com.nextvm.core.binder.VirtualCallerResolver
 import com.nextvm.core.common.findField
 import com.nextvm.core.model.DeviceProfile
 import com.nextvm.core.model.NetworkPolicy
@@ -325,10 +324,8 @@ class SystemServiceProxyManager @Inject constructor() {
         return if (pid == myPid) currentGuestPackage() else null
     }
 
-    /** 当前进程的 guest instanceId（优先 VirtualCallerResolver，失败退回 getInstanceForPid）。 */
+    /** 当前进程的 guest instanceId（getInstanceForPid；多实例时要靠 pidToInstance 填表）。 */
     fun currentGuestInstanceId(): String? {
-        val viaResolver = runCatching { VirtualCallerResolver.currentInstanceId() }.getOrNull()
-        if (!viaResolver.isNullOrBlank()) return viaResolver
         val myPid = myPidOrNull() ?: return null
         return getInstanceForPid(myPid)
     }

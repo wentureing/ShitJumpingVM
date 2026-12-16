@@ -1273,8 +1273,7 @@ class ActivityManagerProxy(
     private fun handleCheckPermissionForGuest(method: Method, args: Array<out Any>?): Any? {
         if (args == null || args.isEmpty()) return invokeOriginal(method, args)
         val permission = args[0] as? String ?: return invokeOriginal(method, args)
-        val guestPkg = VirtualCallerResolver.currentGuestPackageName() ?: return invokeOriginal(method, args)
-        val app = virtualApps[guestPkg] ?: return invokeOriginal(method, args)
+        val app = currentGuestApp() ?: return invokeOriginal(method, args)
         val override = app.permissionOverrides[permission]
         val granted = override ?: GuestPermissionPolicy.resolve(
             permission = permission,
@@ -1283,8 +1282,29 @@ class ActivityManagerProxy(
             mode = GuestPermissionPolicy.MODE_AUTO_GRANT
         ).granted
         val value = if (granted) 0 else -1
-        Timber.tag(TAG).d("checkPermission $permission guest=$guestPkg -> $value")
+        Timber.tag(TAG).d("checkPermission $permission guest=${app.packageName} -> $value")
         return value
+    }
+
+    /** 当前进程对应的 guest VirtualApp（slot 优先；进程名兜底）；非 guest 返回 null。 */
+    private fun currentGuestApp(): VirtualApp? {
+        val slot = VirtualCallerResolver.cachedSlotOrMinusOne()
+        if (slot >= 0) {
+            virtualApps.values.firstOrNull { it.processSlot == slot }?.let { return it }
+        }
+        val procName = runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                android.app.Application.getProcessName()
+            } else {
+                val at = Class.forName("android.app.ActivityThread")
+                val m = at.getDeclaredMethod("currentProcessName")
+                m.isAccessible = true
+                m.invoke(null) as? String
+            }
+        }.getOrNull() ?: return null
+        val pkg = procName.substringBefore(':')
+        if (pkg.isEmpty() || pkg == hostPackage) return null
+        return virtualApps[pkg]
     }
 
     private fun handleKillProcess(method: Method, args: Array<out Any>?, methodName: String): Any? {
