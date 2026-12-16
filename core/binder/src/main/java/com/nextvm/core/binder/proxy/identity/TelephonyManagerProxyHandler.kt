@@ -93,6 +93,11 @@ internal class TelephonyManagerProxyHandler(
             Timber.tag(TAG).w(e, "SecurityException in ${method.name}: ${e.message}")
             throw e
         } catch (e: Exception) {
+            val cause = (e as? java.lang.reflect.InvocationTargetException)?.cause ?: e
+            if (cause is SecurityException) {
+                Timber.tag(TAG).w(cause, "SecurityException in ${method.name}: ${cause.message}")
+                throw cause
+            }
             Timber.tag(TAG).e(e, "Error in ${method.name}")
             getDefaultForMethod(method.name)
         }
