@@ -13,6 +13,15 @@ android {
     defaultConfig {
         minSdk = 26
 
+        // 只编 arm64-v8a（与 app 的 ndk.abiFilters 一致）：lib 的 CMake 默认编 4 个 ABI。
+        // 需要别的 ABI 时：ABI_FILTERS=arm64-v8a,armeabi-v7a,x86_64
+        ndk {
+            abiFilters += (System.getenv("ABI_FILTERS") ?: "arm64-v8a")
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        }
+
         externalNativeBuild {
             cmake {
                 cppFlags("-std=c++17", "-fvisibility=hidden")
