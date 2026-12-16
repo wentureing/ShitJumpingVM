@@ -404,11 +404,8 @@ class PackageManagerProxy(
     }
 
     /** 当前调用是否来自 WebView（Chromium）；容器包名查询只对它放行（映射为 guest 自己）。 */
-    private fun isWebViewCaller(): Boolean {
-        val t = Thread.currentThread()
-        if (WebViewCallerDetector.isWebViewThread(t.name)) return true
-        return WebViewCallerDetector.isWebViewStack(t.stackTrace)
-    }
+    private fun isWebViewCaller(): Boolean =
+        WebViewCallerDetector.isWebViewStack(Thread.currentThread().stackTrace)
 
     private fun isSystemPackage(packageName: String): Boolean {
         return packageName == "android" || packageName.startsWith("android.") ||

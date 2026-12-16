@@ -31,10 +31,14 @@ class WebViewCallerDetectorTest {
     }
 
     @Test
-    fun `webview threads are detected`() {
-        assertTrue(WebViewCallerDetector.isWebViewThread("Chrome_ProcessLauncherThread"))
-        assertTrue(WebViewCallerDetector.isWebViewThread("chromium-cache"))
-        assertFalse(WebViewCallerDetector.isWebViewThread("main"))
-        assertFalse(WebViewCallerDetector.isWebViewThread("Binder:1234_1"))
+    fun `only top frames count`() {
+        val frames = Array(12) { frame("com.example.App$it") }
+        assertFalse(WebViewCallerDetector.isWebViewStack(frames))
+        val deep = Array(12) { frame("com.example.App$it") }
+        deep[10] = frame("org.chromium.base.BuildInfo", "getAll")
+        assertFalse(WebViewCallerDetector.isWebViewStack(deep))
+        val near = Array(12) { frame("com.example.App$it") }
+        near[2] = frame("org.chromium.base.BuildInfo", "getAll")
+        assertTrue(WebViewCallerDetector.isWebViewStack(near))
     }
 }
