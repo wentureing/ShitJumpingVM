@@ -54,7 +54,7 @@ class PackageInfoFactory(
                 declaredPermissions = app.requestedPermissions,
                 overrides = app.permissionOverrides
             )
-            out[i] = PackageInfo.REQUESTED_PERMISSION_REQUIRED or
+            out[i] = REQUESTED_PERMISSION_REQUIRED or
                 (if (d.granted) PackageInfo.REQUESTED_PERMISSION_GRANTED else 0)
         }
         info.requestedPermissionsFlags = out
@@ -265,6 +265,9 @@ class PackageInfoFactory(
 
     companion object {
         private const val TAG = "PMProxy"
+
+        /** AOSP `PackageInfo.REQUESTED_PERMISSION_REQUIRED`（@hide，公开 SDK 无；值 = 2）。 */
+        private const val REQUESTED_PERMISSION_REQUIRED = 2
 
         internal fun selectActivityTheme(pkgInfo: PackageInfo?, activityName: String): Int {
             if (pkgInfo == null) return 0
