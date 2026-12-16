@@ -10,6 +10,7 @@ import com.nextvm.core.binder.proxy.packagemanager.GmsPackagePolicy
 import com.nextvm.core.binder.proxy.packagemanager.HostPackageQuery
 import com.nextvm.core.binder.proxy.packagemanager.PackageInfoFactory
 import com.nextvm.core.binder.proxy.packagemanager.PackageVisibilityPolicy
+import com.nextvm.core.binder.proxy.packagemanager.WebViewCallerDetector
 import com.nextvm.core.binder.proxy.packagemanager.PmTracer
 import com.nextvm.core.model.GmsServiceRouter
 import com.nextvm.core.model.VirtualApp
@@ -202,12 +203,14 @@ class PackageManagerProxy(
         // them directly, while user-installed host packages remain hidden.
         if (callerResolver.isGuestProcess() && packageName != null) {
             if (PackageVisibilityPolicy.isContainerPackageName(packageName)) {
-                // Chromium WebView 的 BuildInfo 会查它（null 会 ExceptionInInitializerError）；
-                // 映射为 guest 自己的 PackageInfo，既不暴露容器包名也保持 WebView 可用。
-                val guestPkg = callerResolver.currentGuestPackageName()
-                if (guestPkg != null && virtualPm.isVirtualPackage(guestPkg)) {
-                    Timber.tag(TAG).d("Mapping container PackageInfo $packageName -> $guestPkg")
-                    return infoFactory.virtualPackageInfo(guestPkg, flags)
+                // 只有 WebView（Chromium）需要它（BuildInfo 查宿主包名，null 会 ExceptionInInitializerError）；
+                // 其它调用方（app/SDK）一律隐藏，不让他们知道 com.nextvm.app 存在。
+                if (isWebViewCaller()) {
+                    val guestPkg = callerResolver.currentGuestPackageName()
+                    if (guestPkg != null && virtualPm.isVirtualPackage(guestPkg)) {
+                        Timber.tag(TAG).d("Mapping container PackageInfo $packageName -> $guestPkg (webview caller)")
+                        return infoFactory.virtualPackageInfo(guestPkg, flags)
+                    }
                 }
                 Timber.tag(TAG).d("Hiding container PackageInfo from Guest: $packageName")
                 return null
@@ -266,10 +269,12 @@ class PackageManagerProxy(
 
         if (callerResolver.isGuestProcess() && packageName != null) {
             if (PackageVisibilityPolicy.isContainerPackageName(packageName)) {
-                val guestPkg = callerResolver.currentGuestPackageName()
-                if (guestPkg != null && virtualPm.isVirtualPackage(guestPkg)) {
-                    Timber.tag(TAG).d("Mapping container ApplicationInfo $packageName -> $guestPkg")
-                    return infoFactory.virtualApplicationInfo(guestPkg, flags)
+                if (isWebViewCaller()) {
+                    val guestPkg = callerResolver.currentGuestPackageName()
+                    if (guestPkg != null && virtualPm.isVirtualPackage(guestPkg)) {
+                        Timber.tag(TAG).d("Mapping container ApplicationInfo $packageName -> $guestPkg (webview caller)")
+                        return infoFactory.virtualApplicationInfo(guestPkg, flags)
+                    }
                 }
                 Timber.tag(TAG).d("Hiding container ApplicationInfo from Guest: $packageName")
                 return null
@@ -398,6 +403,13 @@ class PackageManagerProxy(
         return invokeOriginal(method, args)
     }
 
+    /** 当前调用是否来自 WebView（Chromium）；容器包名查询只对它放行（映射为 guest 自己）。 */
+    private fun isWebViewCaller(): Boolean {
+        val t = Thread.currentThread()
+        if (WebViewCallerDetector.isWebViewThread(t.name)) return true
+        return WebViewCallerDetector.isWebViewStack(t.stackTrace)
+    }
+
     private fun isSystemPackage(packageName: String): Boolean {
         return packageName == "android" || packageName.startsWith("android.") ||
             packageName.startsWith("com.android.")
@@ -444,9 +456,9 @@ class PackageManagerProxy(
         if (args == null || args.isEmpty()) return invokeOriginal(method, args)
 
         val packageName = args[0] as? String
-        val effective = if (packageName != null &&
-            PackageVisibilityPolicy.isContainerPackageName(packageName)
-        ) {
+        val container = packageName != null && PackageVisibilityPolicy.isContainerPackageName(packageName)
+        if (container && !isWebViewCaller()) return -1
+        val effective = if (container) {
             callerResolver.currentGuestPackageName() ?: packageName
         } else {
             packageName
@@ -465,9 +477,9 @@ class PackageManagerProxy(
     /** guest 包的 targetSdkVersion 取自安装记录；未命中透传（AOSP 语义：-1 表示不存在）。 */
     private fun handleGetTargetSdkVersion(method: Method, args: Array<out Any>?): Any? {
         val packageName = args?.getOrNull(0) as? String
-        val effective = if (packageName != null &&
-            PackageVisibilityPolicy.isContainerPackageName(packageName)
-        ) {
+        val container = packageName != null && PackageVisibilityPolicy.isContainerPackageName(packageName)
+        if (container && !isWebViewCaller()) return -1
+        val effective = if (container) {
             callerResolver.currentGuestPackageName() ?: packageName
         } else {
             packageName
