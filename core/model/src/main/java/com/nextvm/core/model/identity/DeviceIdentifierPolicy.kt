@@ -15,6 +15,7 @@ enum class DeviceIdentifierApi {
             "getImeiForSlot" to IMEI,
             "getDeviceId" to DEVICE_ID,
             "getDeviceIdForPhone" to DEVICE_ID,
+            "getDeviceIdWithFeature" to DEVICE_ID,
             "getMeid" to MEID,
             "getMeidForSlot" to MEID,
             "getSubscriberId" to SUBSCRIBER_ID,

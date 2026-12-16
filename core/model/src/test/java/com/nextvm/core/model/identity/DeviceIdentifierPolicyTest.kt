@@ -14,6 +14,7 @@ class DeviceIdentifierPolicyTest {
         assertEquals(DeviceIdentifierApi.IMEI, DeviceIdentifierApi.fromMethodName("getImei"))
         assertEquals(DeviceIdentifierApi.MEID, DeviceIdentifierApi.fromMethodName("getMeidForSlot"))
         assertEquals(DeviceIdentifierApi.DEVICE_ID, DeviceIdentifierApi.fromMethodName("getDeviceId"))
+        assertEquals(DeviceIdentifierApi.DEVICE_ID, DeviceIdentifierApi.fromMethodName("getDeviceIdWithFeature"))
         assertEquals(DeviceIdentifierApi.SERIAL, DeviceIdentifierApi.fromMethodName("getSerial"))
         assertNull(DeviceIdentifierApi.fromMethodName("getLine1Number"))
     }

@@ -881,7 +881,7 @@ class SystemServiceProxyManager @Inject constructor() {
                 serviceName = SERVICE_DEVICE_IDENTIFIERS,
                 interfaceClassName = "android.os.IDeviceIdentifiersPolicyService"
             ) { original ->
-                object : BaseServiceProxy(original, this) {
+                object : BaseServiceProxy(original, this, rethrowSecurity = true) {
                     override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
                         if (!isVirtual) return invokeOriginalOf(original, method, args)
                         if (method.name == "getSerialForPackage") {
@@ -3418,7 +3418,8 @@ internal class JobSchedulerProxyHandler(
      */
     abstract class BaseServiceProxy(
         protected val original: Any,
-        protected val manager: SystemServiceProxyManager
+        protected val manager: SystemServiceProxyManager,
+        private val rethrowSecurity: Boolean = false
     ) : java.lang.reflect.InvocationHandler {
 
         override fun invoke(proxy: Any?, method: Method, args: Array<out Any>?): Any? {
@@ -3441,6 +3442,7 @@ internal class JobSchedulerProxyHandler(
             } catch (t: Throwable) {
                 val cause = (t as? java.lang.reflect.InvocationTargetException)?.cause ?: t
                 if (cause is SecurityException) {
+                    if (rethrowSecurity) throw cause
                     val d = proxyDefaultFor(method.returnType, method.name)
                     svcTrace(
                         service = "proxy",

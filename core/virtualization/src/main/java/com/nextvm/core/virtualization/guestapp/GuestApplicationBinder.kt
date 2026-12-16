@@ -86,7 +86,8 @@ class GuestApplicationBinder(
         // 批次 I（2026-12-15 骨架）：设备身份单例安装点（零行为变化）
         GuestProcessIdentity.install(
             instanceId,
-            runCatching { virtualContext.filesDir?.parentFile }.getOrNull()
+            runCatching { virtualContext.filesDir?.parentFile }.getOrNull(),
+            virtualContext.contentResolver
         )
 
         // Check if already bound
