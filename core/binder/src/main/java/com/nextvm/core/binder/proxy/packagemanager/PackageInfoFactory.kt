@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ProviderInfo
 import android.content.pm.ServiceInfo
 import com.nextvm.core.apk.ApkManifestExtractor
+import com.nextvm.core.binder.proxy.identity.GuestPermissionDecision
 import com.nextvm.core.model.VirtualApp
 import com.nextvm.core.model.VirtualConstants
 import com.nextvm.core.systemserviceproxy.packagemanager.VirtualPackageManagerService
@@ -26,10 +27,35 @@ class PackageInfoFactory(
     // 预留/半成品（用户 2026-12-06：暂不清理，等功能完善时再议）
     private val packageInfoCache = mutableMapOf<String, PackageInfo>()
 
+    private val permissionDecision by lazy { GuestPermissionDecision(context) }
+
     fun virtualPackageInfo(packageName: String, flags: Int): PackageInfo? {
         val info = virtualPm.getPackageInfo(packageName, flags)
-        if (info != null) fillLegacySignatures(info, flags)
+        if (info != null) {
+            fillLegacySignatures(info, flags)
+            fillPermissionFlags(info, packageName, flags)
+        }
         return info
+    }
+
+    /** 按 guest 权限视图（declared && used）填 `requestedPermissionsFlags`（GET_PERMISSIONS 时）。 */
+    private fun fillPermissionFlags(info: PackageInfo, packageName: String, flags: Int) {
+        if (flags and PackageManager.GET_PERMISSIONS == 0) return
+        val req = info.requestedPermissions ?: return
+        val app = virtualPm.getRecord(packageName)?.virtualApp ?: return
+        val out = IntArray(req.size)
+        for (i in req.indices) {
+            val perm = req[i] ?: continue
+            val d = permissionDecision.decide(
+                packageName = app.packageName,
+                permission = perm,
+                instanceId = app.instanceId,
+                declaredPermissions = app.requestedPermissions,
+                overrides = app.permissionOverrides
+            )
+            if (d.granted) out[i] = PackageInfo.REQUESTED_PERMISSION_GRANTED
+        }
+        info.requestedPermissionsFlags = out
     }
 
     fun virtualApplicationInfo(packageName: String, flags: Int): ApplicationInfo? =

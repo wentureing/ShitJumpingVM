@@ -333,6 +333,30 @@ class SystemServiceProxyManager @Inject constructor() {
     }
 
     /**
+     * guest 权限视图判定（供系统服务代理用：wifi.mac 等）。
+     * 取不到 guest/requested 时保守返回 true（不因查询失败把 app 弄坏）。
+     */
+    internal fun guestPermissionGranted(permission: String): Boolean {
+        val pkg = currentGuestPackage() ?: return true
+        val ctx = appContext ?: return true
+        val requested: List<String> = try {
+            ctx.packageManager.getPackageInfo(
+                pkg, android.content.pm.PackageManager.GET_PERMISSIONS
+            ).requestedPermissions?.toList() ?: emptyList()
+        } catch (_: Throwable) {
+            return true
+        }
+        val decision = com.nextvm.core.binder.proxy.identity.GuestPermissionDecision(ctx)
+        decision.noteUsed(pkg, permission)
+        return decision.decide(
+            packageName = pkg,
+            permission = permission,
+            instanceId = currentGuestInstanceId(),
+            declaredPermissions = requested
+        ).granted
+    }
+
+    /**
      * `android.os.Process.myPid()` 的安全包装。
      *
      * 纯 JVM 单测里 `android.os.Process` 是 android.jar 的 stub，直接调用会抛
@@ -2515,6 +2539,9 @@ internal class JobSchedulerProxyHandler(
             "android.net.wifi.IWifiManager"
         ) { original ->
             object : BaseServiceProxy(original, this) {
+                override fun shouldRethrowSecurity(method: Method, cause: SecurityException): Boolean =
+                    method.name == "getConnectionInfo" || super.shouldRethrowSecurity(method, cause)
+
                 override fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
                     if (!isVirtual) return invokeOriginalOf(original, method, args)
 
@@ -2525,6 +2552,13 @@ internal class JobSchedulerProxyHandler(
                     val result = try {
                         when (method.name) {
                             "getConnectionInfo" -> {
+                                // guest 权限视图：未声明 ACCESS_WIFI_STATE → 与真机同文案抛异常
+                                if (!manager.guestPermissionGranted("android.permission.ACCESS_WIFI_STATE")) {
+                                    throw SecurityException(
+                                        "WifiService: Neither user ${android.os.Process.myUid()} nor current " +
+                                            "process has android.permission.ACCESS_WIFI_STATE."
+                                    )
+                                }
                                 // Spoof MAC address if device profile has one
                                 val instanceId = manager.currentGuestInstanceId()
                                 val profile = if (instanceId != null) manager.getDeviceProfile(instanceId) else null
@@ -3443,7 +3477,7 @@ internal class JobSchedulerProxyHandler(
             } catch (t: Throwable) {
                 val cause = (t as? java.lang.reflect.InvocationTargetException)?.cause ?: t
                 if (cause is SecurityException) {
-                    if (rethrowSecurity) throw cause
+                    if (shouldRethrowSecurity(method, cause)) throw cause
                     Timber.tag("SvcProxyMgr").w(cause, "SecurityException swallowed: ${method.name}")
                     val d = proxyDefaultFor(method.returnType, method.name)
                     svcTrace(
@@ -3462,6 +3496,10 @@ internal class JobSchedulerProxyHandler(
         }
 
         abstract fun handleMethod(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any?
+
+        /** 按方法决定是否把 SecurityException 重抛给调用方（默认按构造参数 rethrowSecurity）。 */
+        protected open fun shouldRethrowSecurity(method: Method, cause: SecurityException): Boolean =
+            rethrowSecurity
     }
 
     /**

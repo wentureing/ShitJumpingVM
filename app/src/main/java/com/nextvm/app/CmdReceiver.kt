@@ -12,6 +12,11 @@ import com.nextvm.core.model.identity.DeviceIdentity
 import com.nextvm.core.model.identity.DeviceIdentityDeriver
 import com.nextvm.core.model.identity.IdentityFile
 import com.nextvm.core.model.identity.IdentitySources
+import com.nextvm.core.binder.proxy.identity.GlobalPermissionConfigStore
+import com.nextvm.core.binder.proxy.identity.GuestPermissionConfigStore
+import com.nextvm.core.binder.proxy.identity.UsedPermissionTracker
+import com.nextvm.core.model.identity.GuestPermissionConfig
+import com.nextvm.core.model.identity.PermissionPolicyConfig
 import com.nextvm.core.common.diagnostics.DiagnosticsHolder
 import com.nextvm.core.sandbox.SandboxManager
 import com.nextvm.core.virtualization.VirtualEngine
@@ -388,6 +393,10 @@ class CmdReceiver : BroadcastReceiver() {
                 handleIdentityCommand(action, intent, context, sandbox)
             }
 
+            ACTION_PERMISSION_SHOW, ACTION_PERMISSION_SET, ACTION_PERMISSION_CLEAR -> {
+                handlePermissionCommand(action, intent, context, sandbox, engine)
+            }
+
             ACTION_POLICY_GET -> {
                 val pkg = intent.getStringExtra("pkg")
                 if (pkg.isNullOrBlank()) {
@@ -732,6 +741,108 @@ class CmdReceiver : BroadcastReceiver() {
         }
     }
 
+    private fun handlePermissionCommand(
+        action: String,
+        intent: Intent,
+        context: Context,
+        sandbox: SandboxManager?,
+        engine: VirtualEngine
+    ) {
+        val cmd = action.substringAfterLast('.')
+        val pkg = intent.getStringExtra("pkg")
+        var instance = intent.getStringExtra("instance")
+        if (instance.isNullOrBlank() && !pkg.isNullOrBlank()) {
+            instance = engine.getInstalledApps().firstOrNull { it.packageName == pkg }?.instanceId
+        }
+        val dir = instance?.let { sandbox?.getAppDir(it) }
+        val global = GlobalPermissionConfigStore.load(context)
+        val guest = if (dir != null) GuestPermissionConfigStore.load(dir) else GuestPermissionConfig()
+
+        when (action) {
+            ACTION_PERMISSION_SHOW -> {
+                DiagnosticsHolder.stage(
+                    "perm",
+                    "show pkg=${pkg ?: "?"} instance=${instance ?: "?"} " +
+                        "global[default=${global.defaultMode} unknown=${global.unknownPermission} " +
+                        "grant=${global.grant.size} deny=${global.deny.size}] " +
+                        "guest[mode=${guest.mode} grant=${guest.grant.size} deny=${guest.deny.size}] " +
+                        "used=${if (pkg != null) UsedPermissionTracker.used(pkg).size else 0}"
+                )
+                Log.i(TAG, "PERMISSION_SHOW global default=${global.defaultMode} unknown=${global.unknownPermission} " +
+                    "grant=${global.grant} deny=${global.deny}")
+                Log.i(TAG, "PERMISSION_SHOW guest mode=${guest.mode} grant=${guest.grant} deny=${guest.deny} " +
+                    "dir=${dir?.absolutePath ?: "null"}")
+                if (pkg != null) {
+                    val app = engine.getInstalledApps().firstOrNull { it.packageName == pkg }
+                    Log.i(TAG, "PERMISSION_SHOW pkg=$pkg declared=${app?.requestedPermissions?.size ?: -1} " +
+                        "used=${UsedPermissionTracker.used(pkg)}")
+                }
+            }
+
+            ACTION_PERMISSION_SET -> {
+                val scope = intent.getStringExtra("scope") ?: "guest"
+                val mode = intent.getStringExtra("mode")
+                val grantCsv = intent.getStringExtra("grant")
+                val denyCsv = intent.getStringExtra("deny")
+                if (scope == "global") {
+                    val cfg = PermissionPolicyConfig(
+                        defaultMode = mode ?: global.defaultMode,
+                        grant = if (grantCsv != null) csvSet(grantCsv) else global.grant,
+                        deny = if (denyCsv != null) csvSet(denyCsv) else global.deny,
+                        unknownPermission = intent.getStringExtra("unknownPermission")
+                            ?: global.unknownPermission
+                    )
+                    val ok = GlobalPermissionConfigStore.write(context, cfg)
+                    DiagnosticsHolder.stage(
+                        "perm",
+                        "set scope=global ok=$ok default=${cfg.defaultMode} unknown=${cfg.unknownPermission} " +
+                            "grant=${cfg.grant.size} deny=${cfg.deny.size}"
+                    )
+                    Log.i(TAG, "PERMISSION_SET scope=global ok=$ok default=${cfg.defaultMode}")
+                } else {
+                    if (dir == null) {
+                        Log.w(TAG, "PERMISSION_SET: guest scope needs --es instance (or resolvable --es pkg)")
+                        return
+                    }
+                    val cfg = GuestPermissionConfig(
+                        mode = mode ?: guest.mode,
+                        grant = if (grantCsv != null) csvSet(grantCsv) else guest.grant,
+                        deny = if (denyCsv != null) csvSet(denyCsv) else guest.deny
+                    )
+                    val ok = GuestPermissionConfigStore.write(dir, cfg)
+                    DiagnosticsHolder.stage(
+                        "perm",
+                        "set scope=guest instance=$instance ok=$ok mode=${cfg.mode} " +
+                            "grant=${cfg.grant.size} deny=${cfg.deny.size}"
+                    )
+                    Log.i(TAG, "PERMISSION_SET scope=guest instance=$instance ok=$ok mode=${cfg.mode}")
+                }
+            }
+
+            ACTION_PERMISSION_CLEAR -> {
+                val scope = intent.getStringExtra("scope") ?: "guest"
+                if (scope == "global") {
+                    val f = GlobalPermissionConfigStore.fileOf(context)
+                    val ok = f.delete()
+                    GlobalPermissionConfigStore.clearCache()
+                    DiagnosticsHolder.stage("perm", "clear scope=global ok=$ok")
+                    Log.i(TAG, "PERMISSION_CLEAR scope=global ok=$ok")
+                } else {
+                    if (dir == null) {
+                        Log.w(TAG, "PERMISSION_CLEAR: guest scope needs --es instance")
+                        return
+                    }
+                    val ok = GuestPermissionConfigStore.fileOf(dir).delete()
+                    DiagnosticsHolder.stage("perm", "clear scope=guest instance=$instance ok=$ok")
+                    Log.i(TAG, "PERMISSION_CLEAR scope=guest instance=$instance ok=$ok")
+                }
+            }
+        }
+    }
+
+    private fun csvSet(csv: String?): Set<String> =
+        csv?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
+
     private fun maskIdentityValue(v: String?): String = when {
         v == null -> "null"
         v.length <= 6 -> v
@@ -809,6 +920,9 @@ class CmdReceiver : BroadcastReceiver() {
         const val ACTION_IDENTITY_GEN = "com.nextvm.cmd.IDENTITY_GEN"
         const val ACTION_IDENTITY_SHOW = "com.nextvm.cmd.IDENTITY_SHOW"
         const val ACTION_IDENTITY_SET = "com.nextvm.cmd.IDENTITY_SET"
+        const val ACTION_PERMISSION_SHOW = "com.nextvm.cmd.PERMISSION_SHOW"
+        const val ACTION_PERMISSION_SET = "com.nextvm.cmd.PERMISSION_SET"
+        const val ACTION_PERMISSION_CLEAR = "com.nextvm.cmd.PERMISSION_CLEAR"
 
         // 系统服务代理策略（见 docs/设计/设计-系统服务代理的欺骗策略.md §1.5）
         const val ACTION_POLICY_GET = "com.nextvm.cmd.POLICY_GET"
