@@ -9,12 +9,11 @@ import android.provider.Settings
 import com.nextvm.core.common.diagnostics.DiagFiles
 import com.nextvm.core.common.diagnostics.DiagOutput
 import com.nextvm.core.common.findField
-import com.nextvm.core.binder.VirtualCallerResolver
+import com.nextvm.core.binder.GuestCaller
 import com.nextvm.core.model.GmsServiceRouter
 import com.nextvm.core.model.VirtualApp
 import com.nextvm.core.model.VirtualConstants
 import com.nextvm.core.model.VirtualIntentExtras
-import com.nextvm.core.binder.GuestCaller
 import com.nextvm.core.binder.proxy.identity.GuestPermissionDecision
 import timber.log.Timber
 import java.lang.reflect.InvocationHandler
