@@ -10,15 +10,33 @@ class WebViewCallerDetectorTest {
         StackTraceElement(cls, method, "X.java", 1)
 
     @Test
-    fun `chromium stack is webview`() {
+    fun `build info stack is webview`() {
         assertTrue(
             WebViewCallerDetector.isWebViewStack(
                 arrayOf(frame("com.deepseek.chat.App"), frame("org.chromium.base.BuildInfo", "getAll"))
             )
         )
-        assertTrue(WebViewCallerDetector.isWebViewStack(arrayOf(frame("com.android.webview.chromium.M"))))
-        assertTrue(WebViewCallerDetector.isWebViewStack(arrayOf(frame("com.android.org.chromium.foo.Bar"))))
-        assertTrue(WebViewCallerDetector.isWebViewStack(arrayOf(frame("com.google.android.webview.Foo"))))
+    }
+
+    @Test
+    fun `build info deep in stack still counts`() {
+        val frames = Array(20) { frame("com.example.App$it") }
+        frames[15] = frame("org.chromium.base.BuildInfo", "getAll")
+        assertTrue(WebViewCallerDetector.isWebViewStack(frames))
+    }
+
+    @Test
+    fun `other chromium frames are not webview`() {
+        assertFalse(
+            WebViewCallerDetector.isWebViewStack(
+                arrayOf(
+                    frame("com.deepseek.chat.App"),
+                    frame("org.chromium.content.browser.ChildProcessLauncherHelperImpl"),
+                    frame("com.android.webview.chromium.M"),
+                    frame("WV.db")
+                )
+            )
+        )
     }
 
     @Test
@@ -28,17 +46,5 @@ class WebViewCallerDetectorTest {
                 arrayOf(frame("com.deepseek.chat.App"), frame("android.app.Activity"))
             )
         )
-    }
-
-    @Test
-    fun `only top frames count`() {
-        val frames = Array(12) { frame("com.example.App$it") }
-        assertFalse(WebViewCallerDetector.isWebViewStack(frames))
-        val deep = Array(12) { frame("com.example.App$it") }
-        deep[10] = frame("org.chromium.base.BuildInfo", "getAll")
-        assertFalse(WebViewCallerDetector.isWebViewStack(deep))
-        val near = Array(12) { frame("com.example.App$it") }
-        near[2] = frame("org.chromium.base.BuildInfo", "getAll")
-        assertTrue(WebViewCallerDetector.isWebViewStack(near))
     }
 }

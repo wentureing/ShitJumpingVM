@@ -1,27 +1,14 @@
 package com.nextvm.core.binder.proxy.packagemanager
 
 /**
- * 判断当前调用是否来自 WebView（Chromium）：只看**近栈顶 MAX_DEPTH 帧**是否有 Chromium 帧。
- * 不用线程名（Chromium 线程上跑的 app 回调会被误判）。
+ * 判断当前调用是否来自 WebView 的 BuildInfo（Chromium 查宿主包名的唯一入口）。
+ * 全栈查找：BuildInfo.getAll 距栈顶可达 10+ 帧；不用线程名（WebView 线程里的 app 回调会误判）。
  * 镜像文档：docs/代码镜像/core/binder/proxy/packagemanager/WebViewCallerDetector.md
  */
 internal object WebViewCallerDetector {
 
-    private const val MAX_DEPTH = 8
+    private const val BUILD_INFO = "org.chromium.base.BuildInfo"
 
-    private val PREFIXES = arrayOf(
-        "org.chromium.",
-        "com.android.webview.",
-        "com.android.org.chromium.",
-        "com.google.android.webview."
-    )
-
-    fun isWebViewStack(frames: Array<StackTraceElement>): Boolean {
-        val limit = minOf(frames.size, MAX_DEPTH)
-        for (i in 0 until limit) {
-            val cls = frames[i].className
-            if (PREFIXES.any { cls.startsWith(it) }) return true
-        }
-        return false
-    }
+    fun isWebViewStack(frames: Array<StackTraceElement>): Boolean =
+        frames.any { it.className.startsWith(BUILD_INFO) }
 }
