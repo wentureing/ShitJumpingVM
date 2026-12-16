@@ -202,6 +202,13 @@ class PackageManagerProxy(
         // them directly, while user-installed host packages remain hidden.
         if (callerResolver.isGuestProcess() && packageName != null) {
             if (PackageVisibilityPolicy.isContainerPackageName(packageName)) {
+                // Chromium WebView 的 BuildInfo 会查它（null 会 ExceptionInInitializerError）；
+                // 映射为 guest 自己的 PackageInfo，既不暴露容器包名也保持 WebView 可用。
+                val guestPkg = callerResolver.currentGuestPackageName()
+                if (guestPkg != null && virtualPm.isVirtualPackage(guestPkg)) {
+                    Timber.tag(TAG).d("Mapping container PackageInfo $packageName -> $guestPkg")
+                    return infoFactory.virtualPackageInfo(guestPkg, flags)
+                }
                 Timber.tag(TAG).d("Hiding container PackageInfo from Guest: $packageName")
                 return null
             }
@@ -259,6 +266,11 @@ class PackageManagerProxy(
 
         if (callerResolver.isGuestProcess() && packageName != null) {
             if (PackageVisibilityPolicy.isContainerPackageName(packageName)) {
+                val guestPkg = callerResolver.currentGuestPackageName()
+                if (guestPkg != null && virtualPm.isVirtualPackage(guestPkg)) {
+                    Timber.tag(TAG).d("Mapping container ApplicationInfo $packageName -> $guestPkg")
+                    return infoFactory.virtualApplicationInfo(guestPkg, flags)
+                }
                 Timber.tag(TAG).d("Hiding container ApplicationInfo from Guest: $packageName")
                 return null
             }
@@ -432,8 +444,14 @@ class PackageManagerProxy(
         if (args == null || args.isEmpty()) return invokeOriginal(method, args)
 
         val packageName = args[0] as? String
-        if (packageName != null && PackageVisibilityPolicy.isContainerPackageName(packageName)) return -1
-        val record = packageName?.let { virtualPm.getRecord(it) }
+        val effective = if (packageName != null &&
+            PackageVisibilityPolicy.isContainerPackageName(packageName)
+        ) {
+            callerResolver.currentGuestPackageName() ?: packageName
+        } else {
+            packageName
+        }
+        val record = effective?.let { virtualPm.getRecord(it) }
         if (record != null) {
             // Return a virtual UID based on process slot
             val app = record.virtualApp
@@ -447,8 +465,14 @@ class PackageManagerProxy(
     /** guest 包的 targetSdkVersion 取自安装记录；未命中透传（AOSP 语义：-1 表示不存在）。 */
     private fun handleGetTargetSdkVersion(method: Method, args: Array<out Any>?): Any? {
         val packageName = args?.getOrNull(0) as? String
-        if (packageName != null && PackageVisibilityPolicy.isContainerPackageName(packageName)) return -1
-        val record = packageName?.let { virtualPm.getRecord(it) }
+        val effective = if (packageName != null &&
+            PackageVisibilityPolicy.isContainerPackageName(packageName)
+        ) {
+            callerResolver.currentGuestPackageName() ?: packageName
+        } else {
+            packageName
+        }
+        val record = effective?.let { virtualPm.getRecord(it) }
         if (record != null) return record.virtualApp.targetSdkVersion
         return invokeOriginal(method, args)
     }
