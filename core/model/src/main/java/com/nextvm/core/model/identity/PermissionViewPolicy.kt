@@ -3,11 +3,11 @@ package com.nextvm.core.model.identity
 /** 权限模式常量（global.defaultMode / guest.mode）。 */
 object PermissionModes {
     /**
-     * 最小权限集：只授 guest **实际用到**（运行时 used 集 / 白名单）且系统定义的权限。
-     * 注意：不是按 manifest 声明全授（声明但不用的不授）。
+     * 最小权限集：只授 guest **声明过且实际用到**（运行时 used 集 / 白名单）且系统定义的权限。
+     * 注意：不是按 manifest 声明全授（声明但没用到的不授）；也不是未声明就授。
      */
     const val AUTO_GRANT = "auto-grant"
-    /** 与宿主 app 的授权状态一致（且 guest 用到）。 */
+    /** 与宿主 app 的授权状态一致（且 guest 声明 + 用到）。 */
     const val HOST = "host"
     /** guest 未配置：跟随全局 defaultMode。 */
     const val GUEST_INHERIT = "inherit"
@@ -46,6 +46,7 @@ object PermissionViewPolicy {
 
     fun decide(
         permission: String,
+        declaredByGuest: Boolean,
         usedByGuest: Boolean,
         hostGranted: Boolean,
         systemDefined: Boolean,
@@ -58,7 +59,7 @@ object PermissionViewPolicy {
         if (permission in global.grant) return PermissionDecision(true, "global-grant")
         if (!systemDefined) {
             val allow = global.unknownPermission == UnknownPermissionModes.REQUESTED &&
-                usedByGuest
+                declaredByGuest && usedByGuest
             return PermissionDecision(allow, "unknown-permission")
         }
         val mode = if (guest.mode == PermissionModes.GUEST_INHERIT) {
@@ -68,10 +69,12 @@ object PermissionViewPolicy {
         }
         return when (mode) {
             PermissionModes.AUTO_GRANT -> when {
+                !declaredByGuest -> PermissionDecision(false, "not-declared")
                 !usedByGuest -> PermissionDecision(false, "not-used")
                 else -> PermissionDecision(true, "auto-grant")
             }
             PermissionModes.HOST -> when {
+                !declaredByGuest -> PermissionDecision(false, "not-declared")
                 !usedByGuest -> PermissionDecision(false, "not-used")
                 !hostGranted -> PermissionDecision(false, "host-denied")
                 else -> PermissionDecision(true, "host")

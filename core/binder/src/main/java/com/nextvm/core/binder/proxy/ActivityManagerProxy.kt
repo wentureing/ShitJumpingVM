@@ -14,7 +14,8 @@ import com.nextvm.core.model.GmsServiceRouter
 import com.nextvm.core.model.VirtualApp
 import com.nextvm.core.model.VirtualConstants
 import com.nextvm.core.model.VirtualIntentExtras
-import com.nextvm.core.model.identity.GuestPermissionPolicy
+import com.nextvm.core.binder.GuestCaller
+import com.nextvm.core.binder.proxy.identity.GuestPermissionDecision
 import timber.log.Timber
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
@@ -177,7 +178,7 @@ class ActivityManagerProxy(
         val isStart = method.name == "startActivity" ||
             method.name == "startActivityAsUser"
         val isGuest = try {
-            VirtualCallerResolver.cachedSlotOrMinusOne() >= 0
+            com.nextvm.core.binder.GuestCaller.cachedSlot() >= 0
         } catch (_: Throwable) {
             false
         }
@@ -1270,39 +1271,33 @@ class ActivityManagerProxy(
      * For the direct Process.killProcess() case, we also install a shutdown hook
      * in the guest's Activity.onDestroy() to prevent the kill (see ATHook).
      */
-    /** 权限视图同构（2026-12-15）：guest 的 checkSelfPermission 走 GuestPermissionPolicy（声明即授）。 */
+    /** 权限视图（2026-12-16）：统一走 GuestPermissionDecision（配置 + used 最小集 + overrides）。 */
+    private val permissionDecision by lazy { GuestPermissionDecision(context) }
+
     private fun handleCheckPermissionForGuest(method: Method, args: Array<out Any>?): Any? {
         if (args == null || args.isEmpty()) return invokeOriginal(method, args)
         val permission = args[0] as? String ?: return invokeOriginal(method, args)
         val app = currentGuestApp() ?: return invokeOriginal(method, args)
-        val override = app.permissionOverrides[permission]
-        val granted = override ?: GuestPermissionPolicy.resolve(
+        permissionDecision.noteUsed(app.packageName, permission)
+        val d = permissionDecision.decide(
+            packageName = app.packageName,
             permission = permission,
-            hostGranted = false,
-            requestedByGuest = app.requestedPermissions.contains(permission),
-            mode = GuestPermissionPolicy.MODE_AUTO_GRANT
-        ).granted
-        val value = if (granted) 0 else -1
-        Timber.tag(TAG).d("checkPermission $permission guest=${app.packageName} -> $value")
+            instanceId = app.instanceId,
+            declaredPermissions = app.requestedPermissions,
+            overrides = app.permissionOverrides
+        )
+        val value = if (d.granted) 0 else -1
+        Timber.tag(TAG).d("checkPermission $permission guest=${app.packageName} -> $value (${d.source})")
         return value
     }
 
-    /** 当前进程对应的 guest VirtualApp（slot 优先；进程名兜底）；非 guest 返回 null。 */
+    /** 当前进程对应的 guest VirtualApp（GuestCaller：slot 优先；进程名兜底）；非 guest 返回 null。 */
     private fun currentGuestApp(): VirtualApp? {
-        val slot = VirtualCallerResolver.cachedSlotOrMinusOne()
+        val slot = GuestCaller.cachedSlot()
         if (slot >= 0) {
             virtualApps.values.firstOrNull { it.processSlot == slot }?.let { return it }
         }
-        val procName = runCatching {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                android.app.Application.getProcessName()
-            } else {
-                val at = Class.forName("android.app.ActivityThread")
-                val m = at.getDeclaredMethod("currentProcessName")
-                m.isAccessible = true
-                m.invoke(null) as? String
-            }
-        }.getOrNull() ?: return null
+        val procName = GuestCaller.currentProcessName() ?: return null
         val pkg = procName.substringBefore(':')
         if (pkg.isEmpty() || pkg == hostPackage) return null
         return virtualApps[pkg]

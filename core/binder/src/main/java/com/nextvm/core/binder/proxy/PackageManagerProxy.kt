@@ -13,7 +13,7 @@ import com.nextvm.core.binder.proxy.packagemanager.PackageVisibilityPolicy
 import com.nextvm.core.binder.proxy.packagemanager.PmTracer
 import com.nextvm.core.model.GmsServiceRouter
 import com.nextvm.core.model.VirtualApp
-import com.nextvm.core.model.identity.GuestPermissionPolicy
+import com.nextvm.core.binder.proxy.identity.GuestPermissionDecision
 import com.nextvm.core.systemserviceproxy.packagemanager.VirtualPackageManagerService
 import timber.log.Timber
 import java.lang.reflect.InvocationHandler
@@ -450,27 +450,27 @@ class PackageManagerProxy(
         return arrayOf(guestPkg)
     }
 
+    private val permissionDecision by lazy { GuestPermissionDecision(context) }
+
     private fun handleCheckPermission(method: Method, args: Array<out Any>?): Any? {
         if (args == null || args.size < 2) return invokeOriginal(method, args)
 
         val permission = args[0] as? String
         val packageName = args[1] as? String
+        if (permission == null) return invokeOriginal(method, args)
 
         val record = packageName?.let { virtualPm.getRecord(it) }
         if (record != null) {
             val app = record.virtualApp
-            // Check against virtual permission overrides (allow explicit deny)
-            val override = permission?.let { app.permissionOverrides[it] }
-            if (override != null) {
-                return if (override) 0 else -1 // PERMISSION_GRANTED or PERMISSION_DENIED
-            }
-            val granted = GuestPermissionPolicy.resolve(
-                permission = permission ?: "",
-                hostGranted = false,
-                requestedByGuest = permission != null && app.requestedPermissions.contains(permission),
-                mode = GuestPermissionPolicy.MODE_AUTO_GRANT
-            ).granted
-            return if (granted) 0 else -1
+            permissionDecision.noteUsed(app.packageName, permission)
+            val d = permissionDecision.decide(
+                packageName = app.packageName,
+                permission = permission,
+                instanceId = app.instanceId,
+                declaredPermissions = app.requestedPermissions,
+                overrides = app.permissionOverrides
+            )
+            return if (d.granted) 0 else -1
         }
 
         return invokeOriginal(method, args)
@@ -486,21 +486,23 @@ class PackageManagerProxy(
     private fun handleCheckUidPermission(method: Method, args: Array<out Any>?): Any? {
         if (args == null || args.size < 2) return invokeOriginal(method, args)
 
-        // guest 进程内的 checkUidPermission：按 guest 声明 + GuestPermissionPolicy 判定
+        // guest 进程内的 checkUidPermission：统一走 GuestPermissionDecision
         val permission = args[0] as? String
         val checkedUid = args[1] as? Int
+        if (permission == null) return invokeOriginal(method, args)
         val guestPkg = callerResolver.currentGuestPackageName() ?: return invokeOriginal(method, args)
         val record = virtualPm.getRecord(guestPkg) ?: return invokeOriginal(method, args)
         if (checkedUid != android.os.Process.myUid()) return invokeOriginal(method, args)
         val app = record.virtualApp
-        val override = permission?.let { app.permissionOverrides[it] }
-        val granted = override ?: GuestPermissionPolicy.resolve(
-            permission = permission ?: "",
-            hostGranted = false,
-            requestedByGuest = permission != null && app.requestedPermissions.contains(permission),
-            mode = GuestPermissionPolicy.MODE_AUTO_GRANT
-        ).granted
-        return if (granted) 0 else -1
+        permissionDecision.noteUsed(app.packageName, permission)
+        val d = permissionDecision.decide(
+            packageName = app.packageName,
+            permission = permission,
+            instanceId = app.instanceId,
+            declaredPermissions = app.requestedPermissions,
+            overrides = app.permissionOverrides
+        )
+        return if (d.granted) 0 else -1
     }
 
     private fun invokeOriginal(method: Method, args: Array<out Any>?): Any? {

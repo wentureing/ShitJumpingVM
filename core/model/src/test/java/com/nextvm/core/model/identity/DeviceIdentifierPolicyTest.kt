@@ -24,10 +24,11 @@ class DeviceIdentifierPolicyTest {
         assertFalse(DeviceIdentifierPolicy.isLockedApi(DeviceIdentifierApi.IMEI, 28))
         assertTrue(DeviceIdentifierPolicy.isLockedApi(DeviceIdentifierApi.IMEI, 29))
         assertTrue(DeviceIdentifierPolicy.isLockedApi(DeviceIdentifierApi.MEID, 35))
+        assertTrue(DeviceIdentifierPolicy.isLockedApi(DeviceIdentifierApi.SERIAL, 29))
     }
 
     @Test
-    fun nullModeThrowsSecurityExceptionWithUidAndAospMessage() {
+    fun nullModeThrowsSecurityExceptionWithMethodPrefixUidAndAospMessage() {
         val outcome = DeviceIdentifierPolicy.decide(
             DeviceIdentifierApi.IMEI,
             35,
@@ -38,8 +39,30 @@ class DeviceIdentifierPolicyTest {
         val t = outcome as IdentifierOutcome.Throws
         assertEquals("SecurityException", t.type)
         assertEquals(
-            "The uid 10334 does not meet the requirements to access device identifiers",
+            "getImeiForSlot: The uid 10334 does not meet the requirements to access device identifiers",
             t.message
+        )
+    }
+
+    @Test
+    fun methodPrefixesMatchRealDeviceGaia() {
+        assertEquals(
+            "getSerial: The uid 10334 does not meet the requirements to access device identifiers",
+            (DeviceIdentifierPolicy.decide(
+                DeviceIdentifierApi.SERIAL, 35, DeviceIdentifierPolicy.MODE_NULL, 10334
+            ) as IdentifierOutcome.Throws).message
+        )
+        assertEquals(
+            "getMeidForSlot: The uid 10334 does not meet the requirements to access device identifiers",
+            (DeviceIdentifierPolicy.decide(
+                DeviceIdentifierApi.MEID, 35, DeviceIdentifierPolicy.MODE_NULL, 10334
+            ) as IdentifierOutcome.Throws).message
+        )
+        assertEquals(
+            "getDeviceId: The uid 10334 does not meet the requirements to access device identifiers",
+            (DeviceIdentifierPolicy.decide(
+                DeviceIdentifierApi.DEVICE_ID, 35, DeviceIdentifierPolicy.MODE_NULL, 10334
+            ) as IdentifierOutcome.Throws).message
         )
     }
 

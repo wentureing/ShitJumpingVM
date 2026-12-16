@@ -18,6 +18,7 @@ class GuestPermissionDecision(private val context: Context) {
         packageName: String,
         permission: String,
         instanceId: String?,
+        declaredPermissions: List<String> = emptyList(),
         overrides: Map<String, Boolean> = emptyMap(),
         hostGranted: Boolean = false
     ): PermissionDecision {
@@ -28,6 +29,7 @@ class GuestPermissionDecision(private val context: Context) {
         val used = UsedPermissionTracker.used(packageName).contains(permission)
         return PermissionViewPolicy.decide(
             permission = permission,
+            declaredByGuest = declaredPermissions.contains(permission),
             usedByGuest = used,
             hostGranted = hostGranted,
             systemDefined = isSystemDefined(permission),
@@ -36,7 +38,7 @@ class GuestPermissionDecision(private val context: Context) {
         )
     }
 
-    /** guest 用到该权限时记录（供 auto-grant 最小权限集）。 */
+    /** guest 用到该权限时记录（auto-grant 最小权限集的 used 集）。 */
     fun noteUsed(packageName: String, permission: String) {
         UsedPermissionTracker.record(packageName, permission)
     }

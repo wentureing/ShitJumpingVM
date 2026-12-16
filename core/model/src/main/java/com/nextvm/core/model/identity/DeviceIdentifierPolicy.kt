@@ -48,11 +48,26 @@ object DeviceIdentifierPolicy {
     const val MODE_INHERIT = "inherit"
     const val MODE_DERIVE = "derive"
 
-    /** Android 10（API 29）起设备标识对普通 app 全部锁死（与 targetSdk 无关）。 */
-    private const val SDK_DEVICE_ID_LOCK = 29
+    fun isLockedApi(api: DeviceIdentifierApi, sdkInt: Int): Boolean =
+        sdkInt >= lockSdk(api)
 
-    fun isLockedApi(api: DeviceIdentifierApi, sdkInt: Int): Boolean {
-        return sdkInt >= SDK_DEVICE_ID_LOCK
+    /** 真机/Gaia 的异常文案带方法名前缀（`getImeiForSlot: …` / `getSerial: …`）。 */
+    fun messagePrefix(api: DeviceIdentifierApi): String = when (api) {
+        DeviceIdentifierApi.IMEI -> "getImeiForSlot: "
+        DeviceIdentifierApi.MEID -> "getMeidForSlot: "
+        DeviceIdentifierApi.DEVICE_ID -> "getDeviceId: "
+        DeviceIdentifierApi.SUBSCRIBER_ID -> "getSubscriberIdForSubscriber: "
+        DeviceIdentifierApi.SIM_SERIAL -> "getIccSerialNumber: "
+        DeviceIdentifierApi.SERIAL -> "getSerial: "
+    }
+
+    private fun lockSdk(api: DeviceIdentifierApi): Int = when (api) {
+        DeviceIdentifierApi.IMEI,
+        DeviceIdentifierApi.MEID,
+        DeviceIdentifierApi.DEVICE_ID,
+        DeviceIdentifierApi.SUBSCRIBER_ID,
+        DeviceIdentifierApi.SIM_SERIAL,
+        DeviceIdentifierApi.SERIAL -> LOCK_SDK
     }
 
     fun decide(
@@ -64,18 +79,20 @@ object DeviceIdentifierPolicy {
     ): IdentifierOutcome {
         if (!isLockedApi(api, sdkInt)) return IdentifierOutcome.PassThrough
         return when (mode) {
-            MODE_NULL -> denied(uid)
+            MODE_NULL -> denied(api, uid)
             MODE_INHERIT, MODE_DERIVE -> {
-                if (configuredValue.isNullOrEmpty()) denied(uid)
+                if (configuredValue.isNullOrEmpty()) denied(api, uid)
                 else IdentifierOutcome.Value(configuredValue!!)
             }
             else -> IdentifierOutcome.PassThrough
         }
     }
 
-    private fun denied(uid: Int): IdentifierOutcome.Throws =
+    private fun denied(api: DeviceIdentifierApi, uid: Int): IdentifierOutcome.Throws =
         IdentifierOutcome.Throws(
             TYPE_SECURITY_EXCEPTION,
-            String.format(DENIED_MESSAGE_TEMPLATE, uid)
+            messagePrefix(api) + String.format(DENIED_MESSAGE_TEMPLATE, uid)
         )
+
+    private const val LOCK_SDK = 29
 }

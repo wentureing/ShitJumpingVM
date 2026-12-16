@@ -897,7 +897,7 @@ class SystemServiceProxyManager @Inject constructor() {
                                     "device_identifiers", method.name, true,
                                     "policy=" + outcome.type, args, null, 1, null
                                 )
-                                throw SecurityException("getSerial: " + outcome.message)
+                                throw SecurityException(outcome.message)
                             }
                         }
                         return invokeOriginalOf(original, method, args)
@@ -3434,7 +3434,7 @@ internal class JobSchedulerProxyHandler(
                 return method.invoke(original)
             }
 
-            val isVirtual = manager.isVirtualApp(android.os.Process.myPid())
+            val isVirtual = com.nextvm.core.binder.GuestCaller.isGuestProcess()
             // 统一兜底：handleMethod 内部各分支的 catch 可能仍有漏网的 SecurityException，
             // 而它一旦冒到 AIDL 调用方，primitive 返回类型会被拆箱成 NPE 杀进程
             // （yespdf 的 ShortcutManager.setDynamicShortcuts 实测）。这里按返回类型给默认值。
