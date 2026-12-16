@@ -12,7 +12,7 @@ import java.lang.reflect.Method
  */
 class TelephonyManagerProxyHandlerTest {
 
-    private interface FakeTelephony {
+    interface FakeTelephony {
         fun getImeiForSlot(slot: Int, packageName: String): String?
         fun getSimStateForSlotIndex(slot: Int): Int
         fun getPhoneType(): Int
@@ -20,7 +20,7 @@ class TelephonyManagerProxyHandlerTest {
         fun getSimSerialNumber(): String
     }
 
-    private class FakeImpl : FakeTelephony {
+    class FakeImpl : FakeTelephony {
         var simStateThrows: Throwable? = null
         var networkTypeThrows: Throwable? = null
         var simSerialThrows: Throwable? = null
