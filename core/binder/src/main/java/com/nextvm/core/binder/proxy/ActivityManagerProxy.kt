@@ -14,6 +14,7 @@ import com.nextvm.core.model.GmsServiceRouter
 import com.nextvm.core.model.VirtualApp
 import com.nextvm.core.model.VirtualConstants
 import com.nextvm.core.model.VirtualIntentExtras
+import com.nextvm.core.model.identity.GuestPermissionPolicy
 import timber.log.Timber
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
@@ -245,6 +246,8 @@ class ActivityManagerProxy(
                 "getRunningAppProcesses" -> handleGetRunningAppProcesses(method, args)
                 "getIntentSender",
                 "getIntentSenderWithFeature" -> handleGetIntentSender(method, args)
+                "checkPermissionForDevice",
+                "checkPermission" -> handleCheckPermissionForGuest(method, args)
                 // Intercept kill methods to prevent guest apps from killing host process
                 "killApplicationProcess",
                 "killApplication",
@@ -1266,6 +1269,24 @@ class ActivityManagerProxy(
      * For the direct Process.killProcess() case, we also install a shutdown hook
      * in the guest's Activity.onDestroy() to prevent the kill (see ATHook).
      */
+    /** 权限视图同构（2026-12-15）：guest 的 checkSelfPermission 走 GuestPermissionPolicy（声明即授）。 */
+    private fun handleCheckPermissionForGuest(method: Method, args: Array<out Any>?): Any? {
+        if (args == null || args.isEmpty()) return invokeOriginal(method, args)
+        val permission = args[0] as? String ?: return invokeOriginal(method, args)
+        val guestPkg = VirtualCallerResolver.currentGuestPackageName() ?: return invokeOriginal(method, args)
+        val app = virtualApps[guestPkg] ?: return invokeOriginal(method, args)
+        val override = app.permissionOverrides[permission]
+        val granted = override ?: GuestPermissionPolicy.resolve(
+            permission = permission,
+            hostGranted = false,
+            requestedByGuest = app.requestedPermissions.contains(permission),
+            mode = GuestPermissionPolicy.MODE_AUTO_GRANT
+        ).granted
+        val value = if (granted) 0 else -1
+        Timber.tag(TAG).d("checkPermission $permission guest=$guestPkg -> $value")
+        return value
+    }
+
     private fun handleKillProcess(method: Method, args: Array<out Any>?, methodName: String): Any? {
         // Check if the target package is a virtual app
         val targetPackage = args?.filterIsInstance<String>()?.firstOrNull()

@@ -2,10 +2,14 @@ package com.nextvm.core.binder.proxy
 
 import android.content.Context
 import android.os.Environment
+import com.nextvm.core.binder.VirtualCallerResolver
 import com.nextvm.core.common.findField
 import com.nextvm.core.model.DeviceProfile
 import com.nextvm.core.model.NetworkPolicy
 import com.nextvm.core.model.VirtualConstants
+import com.nextvm.core.model.identity.DeviceIdentifierApi
+import com.nextvm.core.model.identity.DeviceIdentifierPolicy
+import com.nextvm.core.model.identity.IdentifierOutcome
 import timber.log.Timber
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
@@ -319,6 +323,14 @@ class SystemServiceProxyManager @Inject constructor() {
         pidToInstance[pid]?.let { return it }
         val myPid = myPidOrNull() ?: return null
         return if (pid == myPid) currentGuestPackage() else null
+    }
+
+    /** 当前进程的 guest instanceId（优先 VirtualCallerResolver，失败退回 getInstanceForPid）。 */
+    fun currentGuestInstanceId(): String? {
+        val viaResolver = runCatching { VirtualCallerResolver.currentInstanceId() }.getOrNull()
+        if (!viaResolver.isNullOrBlank()) return viaResolver
+        val myPid = myPidOrNull() ?: return null
+        return getInstanceForPid(myPid)
     }
 
     /**
@@ -1466,6 +1478,30 @@ internal class TelephonyManagerProxyHandler(
     }
 
     private fun invokeDispatch(proxy: Any, method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
+        if (isVirtual) {
+            val api = DeviceIdentifierApi.fromMethodName(method.name)
+            if (api != null) {
+                val outcome = DeviceIdentifierPolicy.decide(
+                    api,
+                    android.os.Build.VERSION.SDK_INT,
+                    DeviceIdentifierPolicy.MODE_NULL,
+                    android.os.Process.myUid()
+                )
+                when (outcome) {
+                    is IdentifierOutcome.Throws -> {
+                        svcTrace("telephony", method.name, true, "policy=" + outcome.type, args, null, -1, null)
+                        throw SecurityException(outcome.message)
+                    }
+                    is IdentifierOutcome.Value -> {
+                        svcTrace("telephony", method.name, true, "policy=value", args, outcome.value, 0, null)
+                        return outcome.value
+                    }
+                    else -> {
+                        // PassThrough：走原有 handler 分支
+                    }
+                }
+            }
+        }
         return try {
             when (method.name) {
                 "getDeviceId",
@@ -1568,13 +1604,13 @@ internal class TelephonyManagerProxyHandler(
     private fun handleGetMeid(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
         if (!isVirtual) return invokeOriginalOf(original, method, args)
         val profile = manager.getDeviceProfileForPid(android.os.Process.myPid())
-        return generateConsistentDigits(profile?.serial ?: "meid", 14)
+        return profile?.let { generateConsistentDigits(it.serial.ifEmpty { "meid" }, 14) }
+            ?: invokeOriginalOf(original, method, args)
     }
 
     private fun handleGetNetworkType(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
         if (!isVirtual) return invokeOriginalOf(original, method, args)
-        // NETWORK_TYPE_LTE = 13
-        return 13
+        return invokeOriginalOf(original, method, args)
     }
 
     private fun generateFakeImei(): String {
@@ -2457,7 +2493,7 @@ internal class JobSchedulerProxyHandler(
                         when (method.name) {
                             "getConnectionInfo" -> {
                                 // Spoof MAC address if device profile has one
-                                val instanceId = manager.currentGuestPackage()
+                                val instanceId = manager.currentGuestInstanceId()
                                 val profile = if (instanceId != null) manager.getDeviceProfile(instanceId) else null
                                 val connInfo = invokeOriginalOf(original, method, args)
                                 if (profile != null && connInfo != null) {

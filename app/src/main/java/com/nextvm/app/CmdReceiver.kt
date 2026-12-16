@@ -3,9 +3,15 @@ package com.nextvm.app
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.provider.Settings
 import android.util.Base64
 import android.util.Log
 import com.nextvm.core.model.VmResult
+import com.nextvm.core.model.identity.DeviceIdentity
+import com.nextvm.core.model.identity.DeviceIdentityDeriver
+import com.nextvm.core.model.identity.IdentityFile
+import com.nextvm.core.model.identity.IdentitySources
 import com.nextvm.core.common.diagnostics.DiagnosticsHolder
 import com.nextvm.core.sandbox.SandboxManager
 import com.nextvm.core.virtualization.VirtualEngine
@@ -379,14 +385,7 @@ class CmdReceiver : BroadcastReceiver() {
             }
 
             ACTION_IDENTITY_GEN, ACTION_IDENTITY_SHOW, ACTION_IDENTITY_SET -> {
-                // 批次 I 骨架：命令入口先占位（实现见 docs/设计/设计-设备身份API接线骨架.md §五）
-                val instance = intent.getStringExtra("instance")
-                val cmd = action.substringAfterLast('.')
-                DiagnosticsHolder.stage(
-                    "identity",
-                    "cmd=$cmd instance=${instance ?: "null"} state=stub"
-                )
-                Log.i(TAG, "$cmd stub instance=$instance")
+                handleIdentityCommand(action, intent, context, sandbox)
             }
 
             ACTION_POLICY_GET -> {
@@ -632,6 +631,111 @@ class CmdReceiver : BroadcastReceiver() {
             TAG,
             "OUTCHUNK v1 end instance=$instance name=$name parts=$total bytes=${bytes.size} sha=$sha"
         )
+    }
+
+    private fun handleIdentityCommand(
+        action: String,
+        intent: Intent,
+        context: Context,
+        sandbox: SandboxManager?
+    ) {
+        val instance = intent.getStringExtra("instance")
+        val cmd = action.substringAfterLast('.')
+        if (instance.isNullOrBlank()) {
+            Log.w(TAG, "$cmd: missing --es instance")
+            return
+        }
+        if (sandbox == null) {
+            Log.w(TAG, "$cmd: sandbox unavailable")
+            DiagnosticsHolder.stage("identity", "cmd=$cmd instance=$instance sandbox=null")
+            return
+        }
+        val file = IdentityFile.fileOf(sandbox.getAppDir(instance))
+        when (action) {
+            ACTION_IDENTITY_GEN -> {
+                val mode = intent.getStringExtra("androidIdMode") ?: "derive"
+                val hostId = runCatching {
+                    Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+                }.getOrNull()
+                val androidId = if (mode == "host") hostId else DeviceIdentityDeriver.androidId(instance)
+                val imeiArg = intent.getStringExtra("imei")
+                var identity = IdentityFile.read(file) ?: DeviceIdentity(instanceId = instance)
+                identity = identity.copy(instanceId = instance, generatedFrom = "host")
+                    .withField(DeviceIdentity.KEY_MODEL, Build.MODEL, IdentitySources.INHERIT)
+                    .withField(DeviceIdentity.KEY_BRAND, Build.BRAND, IdentitySources.INHERIT)
+                    .withField(
+                        DeviceIdentity.KEY_SDK_INT,
+                        Build.VERSION.SDK_INT.toString(),
+                        IdentitySources.INHERIT
+                    )
+                    .withField(
+                        DeviceIdentity.KEY_ANDROID_ID,
+                        androidId,
+                        if (mode == "host") IdentitySources.INHERIT else IdentitySources.DERIVE
+                    )
+                    .withField(
+                        DeviceIdentity.KEY_IMEI_MODE,
+                        if (imeiArg != null) "manual" else "null",
+                        IdentitySources.CONFIG
+                    )
+                    .withField(
+                        DeviceIdentity.KEY_IMEI,
+                        imeiArg,
+                        if (imeiArg != null) IdentitySources.MANUAL else IdentitySources.NULL
+                    )
+                val ok = IdentityFile.write(file, identity)
+                DiagnosticsHolder.stage(
+                    "identity",
+                    "gen instance=$instance ok=$ok mode=$mode " +
+                        "inherited=[model,brand,sdkInt] derived=[androidId] " +
+                        "null=[${if (imeiArg == null) "imei" else ""}]"
+                )
+                Log.i(TAG, "IDENTITY_GEN instance=$instance ok=$ok path=${file.absolutePath}")
+            }
+
+            ACTION_IDENTITY_SHOW -> {
+                val id = IdentityFile.read(file)
+                if (id == null) {
+                    DiagnosticsHolder.stage("identity", "show instance=$instance found=false")
+                    Log.i(TAG, "IDENTITY_SHOW instance=$instance found=false")
+                    return
+                }
+                DiagnosticsHolder.stage(
+                    "identity",
+                    "show instance=$instance found=true fields=${id.fields.size} " +
+                        "generatedFrom=${id.generatedFrom}"
+                )
+                id.fields.forEach { (key, field) ->
+                    Log.i(
+                        TAG,
+                        "IDENTITY_FIELD key=$key value=${maskIdentityValue(field.value)} source=${field.source}"
+                    )
+                }
+            }
+
+            ACTION_IDENTITY_SET -> {
+                val key = intent.getStringExtra("key")
+                val value = intent.getStringExtra("value")
+                if (key.isNullOrBlank()) {
+                    Log.w(TAG, "IDENTITY_SET: missing --es key")
+                    return
+                }
+                val base = IdentityFile.read(file) ?: DeviceIdentity(instanceId = instance)
+                val updated = base.withField(key, value, IdentitySources.MANUAL)
+                val ok = IdentityFile.write(file, updated)
+                DiagnosticsHolder.stage(
+                    "identity",
+                    "set instance=$instance key=$key value=${maskIdentityValue(value)} ok=$ok"
+                )
+                Log.i(TAG, "IDENTITY_SET instance=$instance key=$key ok=$ok")
+            }
+        }
+    }
+
+    private fun maskIdentityValue(v: String?): String = when {
+        v == null -> "null"
+        v.length <= 6 -> v
+        else -> v.take(4) + "…" + v.takeLast(2)
     }
 
     companion object {
