@@ -54,19 +54,19 @@ object HostPackageQuery {
         invokeList("getInstalledApplications", flags).mapNotNull { it as? ApplicationInfo }
 
     private fun invokeList(name: String, flags: Int): List<*> {
-        val orig = original ?: return emptyList()
+        val orig = original ?: return emptyList<Any>()
         val m = orig.javaClass.methods.firstOrNull {
             it.name == name && it.parameterTypes.size == 2 && isNumeric(it.parameterTypes[0])
-        } ?: return emptyList()
+        } ?: return emptyList<Any>()
         val first = if (isLong(m.parameterTypes[0])) flags.toLong() else flags
         val raw = m.invoke(orig, first, 0)
         return when (raw) {
             is List<*> -> raw
-            null -> emptyList()
+            null -> emptyList<Any>()
             else -> try {
                 (raw.javaClass.getMethod("getList").invoke(raw) as? List<*>).orEmpty()
             } catch (_: Throwable) {
-                emptyList()
+                emptyList<Any>()
             }
         }
     }
