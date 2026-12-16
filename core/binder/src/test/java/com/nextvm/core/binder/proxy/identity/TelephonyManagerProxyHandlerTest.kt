@@ -3,6 +3,7 @@ package com.nextvm.core.binder.proxy.identity
 import com.nextvm.core.binder.proxy.SystemServiceProxyManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.fail
 import org.junit.Test
 import java.lang.reflect.Method
 
@@ -18,6 +19,7 @@ class TelephonyManagerProxyHandlerTest {
         fun getPhoneType(): Int
         fun getNetworkType(): Int
         fun getSimSerialNumber(): String
+        fun getLine1Number(): String
     }
 
     class FakeImpl : FakeTelephony {
@@ -27,6 +29,8 @@ class TelephonyManagerProxyHandlerTest {
 
         override fun getImeiForSlot(slot: Int, packageName: String): String =
             "orig-imei-$slot-$packageName"
+
+        override fun getLine1Number(): String = "orig-line1"
 
         override fun getSimStateForSlotIndex(slot: Int): Int {
             simStateThrows?.let { throw it }
@@ -86,15 +90,33 @@ class TelephonyManagerProxyHandlerTest {
     }
 
     @Test
-    fun `security exception falls back to safe default`() {
+    fun `security exception propagates to caller`() {
         val impl = FakeImpl().apply {
             simStateThrows = SecurityException("denied")
             networkTypeThrows = SecurityException("denied")
         }
         val h = handlerOf(impl, SystemServiceProxyManager())
         val m = method("getSimStateForSlotIndex", Int::class.javaPrimitiveType!!)
-        assertEquals(5, h.invoke(Any(), m, arrayOf(0)))
-        assertEquals(13, h.invoke(Any(), method("getNetworkType"), null))
+        try {
+            h.invoke(Any(), m, arrayOf(0))
+            fail("expected SecurityException")
+        } catch (e: SecurityException) {
+            assertEquals("denied", e.message)
+        }
+        try {
+            h.invoke(Any(), method("getNetworkType"), null)
+            fail("expected SecurityException")
+        } catch (e: SecurityException) {
+            assertEquals("denied", e.message)
+        }
+    }
+
+    @Test
+    fun `virtual getLine1Number without guest context returns empty`() {
+        val mgr = SystemServiceProxyManager()
+        mgr.registerProcessPid(-1, "mark.via_1")
+        val h = handlerOf(FakeImpl(), mgr)
+        assertEquals("", h.invoke(Any(), method("getLine1Number"), null))
     }
 
     @Test

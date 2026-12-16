@@ -39,7 +39,7 @@ class DeviceIdentifierPolicyTest {
         val t = outcome as IdentifierOutcome.Throws
         assertEquals("SecurityException", t.type)
         assertEquals(
-            "getImeiForSlot: The uid 10334 does not meet the requirements to access device identifiers",
+            "getImeiForSlot: The uid 10334 does not meet the requirements to access device identifiers.",
             t.message
         )
     }
@@ -47,19 +47,19 @@ class DeviceIdentifierPolicyTest {
     @Test
     fun methodPrefixesMatchRealDeviceGaia() {
         assertEquals(
-            "getSerial: The uid 10334 does not meet the requirements to access device identifiers",
+            "getSerial: The uid 10334 does not meet the requirements to access device identifiers.",
             (DeviceIdentifierPolicy.decide(
                 DeviceIdentifierApi.SERIAL, 35, DeviceIdentifierPolicy.MODE_NULL, 10334
             ) as IdentifierOutcome.Throws).message
         )
         assertEquals(
-            "getMeidForSlot: The uid 10334 does not meet the requirements to access device identifiers",
+            "getMeidForSlot: The uid 10334 does not meet the requirements to access device identifiers.",
             (DeviceIdentifierPolicy.decide(
                 DeviceIdentifierApi.MEID, 35, DeviceIdentifierPolicy.MODE_NULL, 10334
             ) as IdentifierOutcome.Throws).message
         )
         assertEquals(
-            "getDeviceId: The uid 10334 does not meet the requirements to access device identifiers",
+            "getDeviceId: The uid 10334 does not meet the requirements to access device identifiers.",
             (DeviceIdentifierPolicy.decide(
                 DeviceIdentifierApi.DEVICE_ID, 35, DeviceIdentifierPolicy.MODE_NULL, 10334
             ) as IdentifierOutcome.Throws).message

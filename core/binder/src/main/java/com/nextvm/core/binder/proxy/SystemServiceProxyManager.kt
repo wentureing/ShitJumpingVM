@@ -334,10 +334,17 @@ class SystemServiceProxyManager @Inject constructor() {
     }
 
     /**
-     * guest 权限视图判定（供系统服务代理用：wifi.mac 等）。
+     * guest 权限视图判定（单权限）。
      * 取不到 guest/requested 时保守返回 true（不因查询失败把 app 弄坏）。
      */
-    internal fun guestPermissionGranted(permission: String): Boolean {
+    internal fun guestPermissionGranted(permission: String): Boolean =
+        guestPermissionGrantedAny(permission)
+
+    /**
+     * guest 权限视图判定（任一权限 granted 即 true；供 getLine1Number 等多个权限任选的 API）。
+     * 先对全部权限 noteUsed 再 decide（API 调用即「用到」）；取不到 guest/requested 时保守返回 true。
+     */
+    internal fun guestPermissionGrantedAny(vararg permissions: String): Boolean {
         val pkg = currentGuestPackage() ?: return true
         val ctx = appContext ?: return true
         val requested: List<String> = try {
@@ -348,13 +355,16 @@ class SystemServiceProxyManager @Inject constructor() {
             return true
         }
         val decision = com.nextvm.core.binder.proxy.identity.GuestPermissionDecision(ctx)
-        decision.noteUsed(pkg, permission)
-        return decision.decide(
-            packageName = pkg,
-            permission = permission,
-            instanceId = currentGuestInstanceId(),
-            declaredPermissions = requested
-        ).granted
+        permissions.forEach { decision.noteUsed(pkg, it) }
+        val instanceId = currentGuestInstanceId()
+        return permissions.any { p ->
+            decision.decide(
+                packageName = pkg,
+                permission = p,
+                instanceId = instanceId,
+                declaredPermissions = requested
+            ).granted
+        }
     }
 
     /**

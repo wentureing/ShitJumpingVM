@@ -21,6 +21,11 @@ internal class TelephonyManagerProxyHandler(
 
     companion object {
         private const val TAG = "TelProxy"
+        private val LINE1_PERMISSIONS = arrayOf(
+            "android.permission.READ_PHONE_STATE",
+            "android.permission.READ_SMS",
+            "android.permission.READ_PHONE_NUMBERS"
+        )
     }
 
     override fun invoke(proxy: Any, method: Method, args: Array<out Any>?): Any? {
@@ -85,9 +90,8 @@ internal class TelephonyManagerProxyHandler(
                 else -> invokeOriginalOf(original, method, args)
             }
         } catch (e: SecurityException) {
-            // UID/package security mismatch — return safe defaults for virtual calls
             Timber.tag(TAG).w(e, "SecurityException in ${method.name}: ${e.message}")
-            getDefaultForMethod(method.name)
+            throw e
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Error in ${method.name}")
             getDefaultForMethod(method.name)
@@ -125,6 +129,14 @@ internal class TelephonyManagerProxyHandler(
 
     private fun handleGetLineNumber(method: Method, args: Array<out Any>?, isVirtual: Boolean): Any? {
         if (!isVirtual) return invokeOriginalOf(original, method, args)
+        if (!manager.guestPermissionGrantedAny(*LINE1_PERMISSIONS)) {
+            svcTrace("telephony", method.name, true, "permission=denied", args, null, -1, null)
+            throw SecurityException(
+                "getLine1NumberForDisplay: Neither user ${safeMyUid()} nor current process has " +
+                    "android.permission.READ_PHONE_STATE, android.permission.READ_SMS, " +
+                    "or android.permission.READ_PHONE_NUMBERS"
+            )
+        }
         val profile = manager.getDeviceProfileForPid(safeMyPid())
         return if (profile?.carrierName?.isNotEmpty() == true) {
             "+1${generateConsistentDigits(profile.serial, 10)}"

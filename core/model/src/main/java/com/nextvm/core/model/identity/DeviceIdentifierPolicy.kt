@@ -41,7 +41,7 @@ sealed class IdentifierOutcome {
 object DeviceIdentifierPolicy {
 
     const val DENIED_MESSAGE_TEMPLATE =
-        "The uid %d does not meet the requirements to access device identifiers"
+        "The uid %d does not meet the requirements to access device identifiers."
     const val TYPE_SECURITY_EXCEPTION = "SecurityException"
 
     const val MODE_NULL = "null"
