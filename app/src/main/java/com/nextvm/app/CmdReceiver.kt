@@ -378,6 +378,17 @@ class CmdReceiver : BroadcastReceiver() {
                 list.forEach { Log.i(TAG, "SPOOF_EXEMPT pkg=$it") }
             }
 
+            ACTION_IDENTITY_GEN, ACTION_IDENTITY_SHOW, ACTION_IDENTITY_SET -> {
+                // 批次 I 骨架：命令入口先占位（实现见 docs/设计/设计-设备身份API接线骨架.md §五）
+                val instance = intent.getStringExtra("instance")
+                val cmd = action.substringAfterLast('.')
+                DiagnosticsHolder.stage(
+                    "identity",
+                    "cmd=$cmd instance=${instance ?: "null"} state=stub"
+                )
+                Log.i(TAG, "$cmd stub instance=$instance")
+            }
+
             ACTION_POLICY_GET -> {
                 val pkg = intent.getStringExtra("pkg")
                 if (pkg.isNullOrBlank()) {
@@ -691,6 +702,9 @@ class CmdReceiver : BroadcastReceiver() {
     const val ACTION_SPOOF_EXEMPT_ADD = "com.nextvm.cmd.SPOOF_EXEMPT_ADD"
         const val ACTION_SPOOF_EXEMPT_REMOVE = "com.nextvm.cmd.SPOOF_EXEMPT_REMOVE"
         const val ACTION_SPOOF_EXEMPT_LIST = "com.nextvm.cmd.SPOOF_EXEMPT_LIST"
+        const val ACTION_IDENTITY_GEN = "com.nextvm.cmd.IDENTITY_GEN"
+        const val ACTION_IDENTITY_SHOW = "com.nextvm.cmd.IDENTITY_SHOW"
+        const val ACTION_IDENTITY_SET = "com.nextvm.cmd.IDENTITY_SET"
 
         // 系统服务代理策略（见 docs/设计/设计-系统服务代理的欺骗策略.md §1.5）
         const val ACTION_POLICY_GET = "com.nextvm.cmd.POLICY_GET"

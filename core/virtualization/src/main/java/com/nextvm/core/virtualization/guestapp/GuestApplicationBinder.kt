@@ -19,6 +19,7 @@ import com.nextvm.core.virtualization.diagnostics.trace.HijackTrace
 import com.nextvm.core.virtualization.diagnostics.trace.InitTrace
 import com.nextvm.core.virtualization.diagnostics.breadcrumb.GuestBreadcrumb
 import com.nextvm.core.virtualization.webview.WebViewWatch
+import com.nextvm.core.virtualization.identity.GuestProcessIdentity
 import com.nextvm.core.virtualization.guestapp.startup.ActivityThreadApplicationPatch
 import com.nextvm.core.virtualization.guestapp.startup.GuestBindBackgroundTasks
 import com.nextvm.core.virtualization.guestapp.startup.GuestDiagnosticsRegistration
@@ -80,6 +81,12 @@ class GuestApplicationBinder(
         DebugFlags.init(virtualContext)
         DebugTrace.event(
             "bindApplication", "enter pkg=$packageName instance=$instanceId"
+        )
+
+        // 批次 I（2026-12-15 骨架）：设备身份单例安装点（零行为变化）
+        GuestProcessIdentity.install(
+            instanceId,
+            runCatching { virtualContext.filesDir?.parentFile }.getOrNull()
         )
 
         // Check if already bound
