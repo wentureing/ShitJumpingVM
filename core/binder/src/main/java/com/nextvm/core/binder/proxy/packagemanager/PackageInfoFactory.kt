@@ -14,6 +14,7 @@ import com.nextvm.core.model.VirtualApp
 import com.nextvm.core.model.VirtualConstants
 import com.nextvm.core.systemserviceproxy.packagemanager.VirtualPackageManagerService
 import timber.log.Timber
+import java.io.File
 
 /**
  * 虚拟包的 PackageInfo / ApplicationInfo / ActivityInfo 组装与签名补齐。
@@ -93,7 +94,15 @@ class PackageInfoFactory(
                     "fillLegacySignatures: filled ${sigs.size} signatures from APK ($apkPath)"
                 )
             } else {
-                Timber.tag(TAG).w("fillLegacySignatures: archive/signatures null ($apkPath)")
+                val certs = ApkSigningBlock.certificates(File(apkPath))
+                if (certs.isNotEmpty()) {
+                    info.signatures = certs.map { android.content.pm.Signature(it) }.toTypedArray()
+                    Timber.tag(TAG).d(
+                        "fillLegacySignatures: parsed ${certs.size} cert(s) from signing block ($apkPath)"
+                    )
+                } else {
+                    Timber.tag(TAG).w("fillLegacySignatures: archive/signatures null ($apkPath)")
+                }
             }
         } catch (e: Exception) {
             Timber.tag(TAG).w("fillLegacySignatures failed ($apkPath): ${e.message}")

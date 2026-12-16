@@ -201,6 +201,10 @@ class PackageManagerProxy(
         // packages are still allowed because Android libraries commonly query
         // them directly, while user-installed host packages remain hidden.
         if (callerResolver.isGuestProcess() && packageName != null) {
+            if (PackageVisibilityPolicy.isContainerPackageName(packageName)) {
+                Timber.tag(TAG).d("Hiding container PackageInfo from Guest: $packageName")
+                return null
+            }
             if (gmsPolicy.isGmsPackage(packageName)) {
                 return gmsPolicy.packageInfoForGuest(packageName) {
                     invokeOriginal(method, args) as? PackageInfo
@@ -211,10 +215,7 @@ class PackageManagerProxy(
             val hostSystem = realInfo?.applicationInfo?.flags?.and(ApplicationInfo.FLAG_SYSTEM) != 0
             val inWhitelist = PackageVisibilityPolicy
                 .shouldExposeHostPackage(context, callerResolver.currentInstanceId(), packageName, hostSystem)
-            return if (realInfo?.applicationInfo?.flags?.and(ApplicationInfo.FLAG_SYSTEM) != 0 ||
-                packageName == context.packageName ||
-                inWhitelist
-            ) {
+            return if (inWhitelist) {
                 realInfo
             } else {
                 Timber.tag(TAG).d("Hiding host PackageInfo from Guest: $packageName")
@@ -257,6 +258,10 @@ class PackageManagerProxy(
         }
 
         if (callerResolver.isGuestProcess() && packageName != null) {
+            if (PackageVisibilityPolicy.isContainerPackageName(packageName)) {
+                Timber.tag(TAG).d("Hiding container ApplicationInfo from Guest: $packageName")
+                return null
+            }
             val realInfo = invokeOriginal(method, args) as? ApplicationInfo
             val hostSystem = realInfo?.flags?.and(ApplicationInfo.FLAG_SYSTEM) != 0
             val visible = PackageVisibilityPolicy.shouldExposeHostPackage(
@@ -275,7 +280,8 @@ class PackageManagerProxy(
         // Many SDKs call context.getPackageName() which returns the host package name,
         // then check getApplicationInfo(hostPkg).metaData for com.google.android.gms.version.
         if (packageName != null && virtualPm.getAllPackageNames().isNotEmpty() &&
-            packageName == context.packageName
+            packageName == context.packageName &&
+            !PackageVisibilityPolicy.isContainerPackageName(packageName)
         ) {
             val result = invokeOriginal(method, args) as? ApplicationInfo
             if (result != null) {
@@ -304,7 +310,8 @@ class PackageManagerProxy(
             return infoFactory.virtualActivityInfo(component, extractFlags(args, 1))
         }
         if (callerResolver.isGuestProcess() && component != null &&
-            !isSystemPackage(component.packageName) && component.packageName != context.packageName
+            !isSystemPackage(component.packageName) &&
+            !PackageVisibilityPolicy.isContainerPackageName(component.packageName)
         ) {
             if (!PackageVisibilityPolicy.shouldExposeHostPackage(
                     context, callerResolver.currentInstanceId(), component.packageName, false
@@ -349,7 +356,9 @@ class PackageManagerProxy(
     private fun isWhitelistedHostTarget(intent: Intent): Boolean {
         val pkg = intent.component?.packageName ?: intent.`package` ?: return false
         if (virtualPm.isVirtualPackage(pkg)) return false
-        if (isSystemPackage(pkg) || pkg == context.packageName) return false
+        if (isSystemPackage(pkg) || pkg == context.packageName ||
+            PackageVisibilityPolicy.isContainerPackageName(pkg)
+        ) return false
         return PackageVisibilityPolicy.shouldExposeHostPackage(
             context, callerResolver.currentInstanceId(), pkg, false
         )
@@ -423,6 +432,7 @@ class PackageManagerProxy(
         if (args == null || args.isEmpty()) return invokeOriginal(method, args)
 
         val packageName = args[0] as? String
+        if (packageName != null && PackageVisibilityPolicy.isContainerPackageName(packageName)) return -1
         val record = packageName?.let { virtualPm.getRecord(it) }
         if (record != null) {
             // Return a virtual UID based on process slot
@@ -437,6 +447,7 @@ class PackageManagerProxy(
     /** guest 包的 targetSdkVersion 取自安装记录；未命中透传（AOSP 语义：-1 表示不存在）。 */
     private fun handleGetTargetSdkVersion(method: Method, args: Array<out Any>?): Any? {
         val packageName = args?.getOrNull(0) as? String
+        if (packageName != null && PackageVisibilityPolicy.isContainerPackageName(packageName)) return -1
         val record = packageName?.let { virtualPm.getRecord(it) }
         if (record != null) return record.virtualApp.targetSdkVersion
         return invokeOriginal(method, args)
