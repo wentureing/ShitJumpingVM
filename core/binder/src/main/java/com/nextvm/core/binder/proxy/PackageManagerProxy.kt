@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.ApplicationInfo
 import com.nextvm.core.binder.VirtualCallerResolver
+import com.nextvm.core.common.DebugFlags
 import com.nextvm.core.binder.proxy.packagemanager.GmsPackagePolicy
 import com.nextvm.core.binder.proxy.packagemanager.HostPackageQuery
 import com.nextvm.core.binder.proxy.packagemanager.PackageInfoFactory
@@ -203,6 +204,9 @@ class PackageManagerProxy(
         // them directly, while user-installed host packages remain hidden.
         if (callerResolver.isGuestProcess() && packageName != null) {
             if (PackageVisibilityPolicy.isContainerPackageName(packageName)) {
+                if (!DebugFlags.isOn(DebugFlags.HIDE_HOST_PKG, true)) {
+                    return invokeOriginal(method, args)
+                }
                 // 只有 WebView（Chromium）需要它（BuildInfo 查宿主包名，null 会 ExceptionInInitializerError）；
                 // 其它调用方（app/SDK）一律隐藏，不让他们知道 com.nextvm.app 存在。
                 if (isWebViewCaller()) {
@@ -269,6 +273,9 @@ class PackageManagerProxy(
 
         if (callerResolver.isGuestProcess() && packageName != null) {
             if (PackageVisibilityPolicy.isContainerPackageName(packageName)) {
+                if (!DebugFlags.isOn(DebugFlags.HIDE_HOST_PKG, true)) {
+                    return invokeOriginal(method, args)
+                }
                 if (isWebViewCaller()) {
                     val guestPkg = callerResolver.currentGuestPackageName()
                     if (guestPkg != null && virtualPm.isVirtualPackage(guestPkg)) {
@@ -439,8 +446,7 @@ class PackageManagerProxy(
         }
 
     /** 当前调用是否来自 WebView（Chromium）；容器包名查询只对它放行（映射为 guest 自己）。 */
-    private fun isWebViewCaller(): Boolean =
-        WebViewCallerDetector.isWebViewStack(Thread.currentThread().stackTrace)
+    private fun isWebViewCaller(): Boolean = WebViewCallerDetector.isWebViewCaller()
 
     private fun isSystemPackage(packageName: String): Boolean {
         return packageName == "android" || packageName.startsWith("android.") ||
@@ -489,6 +495,9 @@ class PackageManagerProxy(
 
         val packageName = args[0] as? String
         val container = packageName != null && PackageVisibilityPolicy.isContainerPackageName(packageName)
+        if (container && !DebugFlags.isOn(DebugFlags.HIDE_HOST_PKG, true)) {
+            return invokeOriginal(method, args)
+        }
         if (container && !isWebViewCaller()) return -1
         val effective = if (container) {
             callerResolver.currentGuestPackageName() ?: packageName
@@ -507,6 +516,9 @@ class PackageManagerProxy(
     private fun handleGetTargetSdkVersion(method: Method, args: Array<out Any>?): Any? {
         val packageName = args?.getOrNull(0) as? String
         val container = packageName != null && PackageVisibilityPolicy.isContainerPackageName(packageName)
+        if (container && !DebugFlags.isOn(DebugFlags.HIDE_HOST_PKG, true)) {
+            return invokeOriginal(method, args)
+        }
         if (container && !isWebViewCaller()) return -1
         val effective = if (container) {
             callerResolver.currentGuestPackageName() ?: packageName

@@ -79,6 +79,12 @@ object DebugFlags {
     /** WebView dataDir 假值（白名单 guest，默认 true）。 */
     const val WEBVIEW_DATA_DIR_FAKE = "webviewDataDirFake"
 
+    /** WebView 调用者判据走 ClassLoader（2026-12-17，默认 true）。置 0 → 回退全栈 BuildInfo。 */
+    const val WEBVIEW_CL = "webviewCl"
+
+    /** 是否对 guest 隐藏容器包名（默认 true）。置 0 → S5 回退：不隐藏 host 包（WebView 不崩的兜底）。 */
+    const val HIDE_HOST_PKG = "hideHostPkg"
+
     /**
      * guest 启动是否走 framework LoadedApk bind（默认 true）。
      *
