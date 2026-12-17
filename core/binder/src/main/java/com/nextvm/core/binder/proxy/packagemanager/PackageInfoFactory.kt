@@ -34,9 +34,38 @@ class PackageInfoFactory(
         val info = virtualPm.getPackageInfo(packageName, flags)
         if (info != null) {
             fillLegacySignatures(info, flags)
+            fillSigningInfo(info, flags)
             fillPermissionFlags(info, packageName, flags)
         }
         return info
+    }
+
+    /**
+     * 2026-12-17：GET_SIGNING_CERTIFICATES 时用系统归档解析补 signingInfo（方案 B）。
+     * 自造 SigningInfo（反射 hidden SigningDetails）暂不实现：non-SDK 限制 + 轮换/多签语义还原不了。
+     */
+    private fun fillSigningInfo(info: PackageInfo, flags: Int) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) return
+        if (flags and PackageManager.GET_SIGNING_CERTIFICATES == 0) return
+        if (info.signingInfo != null) return
+        val packageName = info.packageName
+        val apkPath = virtualPm.getRecord(packageName)?.virtualApp?.apkPath
+            ?: info.applicationInfo?.sourceDir
+            ?: return
+        try {
+            val archive = context.packageManager.getPackageArchiveInfo(
+                apkPath, PackageManager.GET_SIGNING_CERTIFICATES
+            )
+            val si = archive?.signingInfo
+            if (si != null) {
+                info.signingInfo = si
+                Timber.tag(TAG).d("fillSigningInfo: archive signingInfo ($apkPath)")
+            } else {
+                Timber.tag(TAG).w("fillSigningInfo: archive/signingInfo null ($apkPath)")
+            }
+        } catch (e: Exception) {
+            Timber.tag(TAG).w("fillSigningInfo failed ($apkPath): ${e.message}")
+        }
     }
 
     /** 按 guest 权限视图（declared && used）填 `requestedPermissionsFlags`（GET_PERMISSIONS 时）。 */
